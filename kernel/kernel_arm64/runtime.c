@@ -42,7 +42,11 @@ static int wall_running;
 static unsigned char remote_state[Q9A_RFM_STATE_SIZE] __attribute__((aligned(16)));
 static const char *startup[4];
 static Q9X_InitConfig init_config;
+#ifdef Q9A_USB_HOST
+static unsigned char driver_state[64] __attribute__((aligned(16)));
+#else
 static unsigned char driver_state[32] __attribute__((aligned(16)));
+#endif
 static struct q9a_io_ops io;
 static unsigned char io_state[Q9A_IO_STATE_SIZE] __attribute__((aligned(16)));
 static unsigned char scf_state[Q9A_SCF_STATE_SIZE] __attribute__((aligned(16)));
@@ -130,6 +134,10 @@ static int64_t io_service(const struct q9a_io_request *request)
 #include "process_signals.h"
 
 #include "process_scheduler.h"
+
+#ifdef Q9A_USB_HOST
+#include "usb_host_runtime.h"
+#endif
 
 #include "runtime_devices.h"
 

@@ -56,6 +56,9 @@ void q9a_start_runtime(Q9X_Arena *memory, uint64_t started, uint64_t frequency,
     uintptr_t vectors = (uintptr_t)q9a_vectors;
     __asm__ volatile("msr vbar_el1, %0; isb" : : "r"(vectors) : "memory");
     read_init();
+#ifdef Q9A_USB_HOST
+    if(start_usb_console()) { q9a_puts("Q9: USB host initialization failed\r\n");q9a_kernel_fault(); }
+#endif
     start_ioman();
     struct q9a_fork_request initial={.param_size=(uint32_t)strlen(startup[1]),.path_count=3};
     if (spawn(startup[0], startup[1], &initial, 0) < 0) {

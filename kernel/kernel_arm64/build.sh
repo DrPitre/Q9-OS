@@ -30,6 +30,10 @@ case "${Q9A_MMU:-off}" in
         kernel_script="$out/kernel.ld" ;;
     *) echo "Q9A_MMU must be off or identity" >&2; exit 2 ;;
 esac
+if [ "${Q9A_USB_HOST:-0}" = 1 ]; then
+    defs="$defs -DQ9A_USB_HOST=1"
+    export Q9A_TERM_CONFIG=${Q9A_TERM_CONFIG:-"$here/../../driver/scf/scusb/desc/term.json"}
+fi
 python3 "$here/tools_build_modules.py" "$out" "$cc" "$ld"
 # Reuse Q9's existing arena, module validation and directory implementations.
 for source in "$here/main.c" "$here/identity_mmu.c" "$here/runtime.c" "$here/context.S" "$here/entry.S" "$here/kernel_header.S" \
@@ -46,6 +50,15 @@ set --
 for name in main identity_mmu runtime context entry kernel_header q9x86_arena q9x86_module q9x86_moddir q9x86_string q9x86_initmod; do
     set -- "$@" "$out/$name.o"
 done
+if [ "${Q9A_USB_HOST:-0}" = 1 ]; then
+    for source in "$here/../../driver/usb/host/bus.c" "$here/../../driver/usb/host/keyboard.c" "$here/../../driver/usb/host/console.c" "$here/../../driver/usb/xhci/xhci.c"; do
+        name=usb_$(basename "$source" .c)
+        "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -std=c11 -O2 -g \
+            -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -mgeneral-regs-only \
+            -mstrict-align -Wall -Wextra -Werror -c "$source" -o "$out/$name.o"
+        set -- "$@" "$out/$name.o"
+    done
+fi
 "$ld" -m aarch64elf -T "$kernel_script" --build-id=none \
     -o "$out/q9arm64.elf" "$@"
 echo "Built $out/q9arm64.elf"

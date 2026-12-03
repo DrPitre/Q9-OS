@@ -5,7 +5,8 @@
 #include <stddef.h>
 #include "scf_options.h"
 #include "rfm.h"
-#define Q9A_IO_ABI 13U
+#include "drivers/native.h"
+#define Q9A_IO_ABI 14U
 #define Q9A_IO_STATE_SIZE 16384U
 #define Q9A_SCF_STATE_SIZE 65536U
 #define Q9A_IO_AGAIN (-256)
@@ -50,6 +51,7 @@ struct q9a_io_dependencies {
     size_t remote_size;
     void *transport_state;
     size_t transport_size;
+    struct q9a_driver_instance block,local_fileman;
 };
 struct q9a_io_request {
     uint32_t service, pid;

@@ -135,7 +135,7 @@ int q9a_program(const char *parameters)
         else if (redirect_paths(&redirects) < 0) put("Cannot redirect: unable to open/create file.\r\n");
         else if (equal(command, "help")) {
 #ifdef Q9A_BOARD_PI400
-            put("usbstat: USB connection status\r\nupdate: receive a native Pi image over USB and restart from RAM\r\n");
+            put("sdinfo: identify SD card and read partitions\r\nusbstat: USB connection status\r\nupdate: receive a native Pi image over USB and restart from RAM\r\n");
 #endif
             put("version mfree (mem) mdir dir makdir del deldir dump ident tmode procs uptime date echo sleep fault probe spin reboot halt\r\n");
             put("shell: command & | wait | kill pid | exit | < input > output >> errors\r\n");

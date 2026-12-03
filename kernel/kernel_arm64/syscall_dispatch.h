@@ -93,6 +93,7 @@ struct frame *q9a_exception(struct frame *frame, uint64_t syndrome)
     case Q9A_TICKS: f->x[0] = ticks(); break;
     case Q9A_POWER:
 #ifdef Q9A_BOARD_PI400
+        if(a==4) { f->x[0]=(uint64_t)(int64_t)q9_pi_sd_probe();break; }
         if(a==3) { f->x[0]=(uint64_t)(int64_t)q9_pi_usb_status();break; }
         if(a==2) {
             extern int q9_pi_update(void);

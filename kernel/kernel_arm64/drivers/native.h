@@ -9,8 +9,12 @@
 enum q9a_driver_operation {
     Q9D_START, Q9D_READ, Q9D_WRITE, Q9D_POLL, Q9D_STOP,
     Q9D_CONNECTED, Q9D_RX_COUNT, Q9D_RX_READ, Q9D_TX_SPACE, Q9D_TX_WRITE,
-    Q9D_TX_FLUSH, Q9D_RX_CLEAR, Q9D_QUIET, Q9D_STATUS, Q9D_RECONNECT
+    Q9D_TX_FLUSH, Q9D_RX_CLEAR, Q9D_QUIET, Q9D_STATUS, Q9D_RECONNECT,
+    Q9D_PROBE, Q9D_BLOCK_READ, Q9D_BLOCK_WRITE, Q9D_BLOCK_INFO, Q9D_BLOCK_SYNC,
+    Q9D_FILE_JOB
 };
+struct q9a_block_read { uint64_t sector; void *buffer; };
+struct q9a_block_info { uint64_t sectors; uint32_t sector_size,read_only; };
 struct q9a_usb_status {
     uint32_t initialized,mounted,connected,resets,enumerations,descriptors;
     uint32_t gotgctl,gintsts,gintmsk,gusbcfg,gahbcfg,dctl,dsts,pcgcctl;

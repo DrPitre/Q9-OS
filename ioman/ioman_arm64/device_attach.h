@@ -10,6 +10,17 @@ static int same_device(const char *device, const char *path)
     while (device[i] && device[i]==path[i]) i++;
     return i && !device[i] && (!path[i] || path[i]=='/');
 }
+/* A local file manager consumes the same owned path jobs as the remote
+ * backend. Its gate restores x28 around every call into private module data. */
+static void local_submit(void *ctx,struct q9a_rfm_job *job)
+{
+    if(q9a_driver_call(ctx,Q9D_FILE_JOB,(uintptr_t)job,sizeof(*job))) {
+        job->result=-244;job->done=1;
+    }
+}
+static void local_cancel(void *ctx,struct q9a_rfm_job *job) { (void)ctx;(void)job; }
+static void local_poll(void *ctx) { (void)ctx; }
+static int local_interrupt(void *ctx,uint32_t id) { (void)ctx;(void)id;return 0; }
 static int attach_device(struct state *s, const char *pathname)
 {
     struct q9a_io_dependencies *deps = &s->deps;
@@ -48,6 +59,26 @@ static int attach_device(struct state *s, const char *pathname)
         s->device_mode=config.device.mode;
         if(q9ioman_register_backend(&s->manager,s->device_name,&s->term_backend,s)) goto invalid;
         s->attached=1;
+    } else if(kind==1) {
+        struct q9a_block_descriptor config;
+        if(s->remote_attached || !q9a_block_descriptor_parse(&descriptor,&config)) goto invalid;
+        if(deps->link_module(deps->module_context,config.manager,13,&manager) ||
+           deps->link_module(deps->module_context,config.driver,14,&driver)) goto invalid;
+        if(!deps->block.data || !deps->local_fileman.data ||
+           (uintptr_t)deps->block.entry!=(uintptr_t)driver.image+driver.entry ||
+           (uintptr_t)deps->local_fileman.entry!=(uintptr_t)manager.image+manager.entry ||
+           !callable(&manager,(uintptr_t)deps->local_fileman.entry) ||
+           !callable(&driver,(uintptr_t)deps->block.entry)) goto invalid;
+        struct q9a_fatfm_config fat={.abi=Q9A_FATFM_ABI,.partition=config.partition,
+            .mode=config.mode,.block=deps->block};
+        memcpy(fat.device,name,i+1);
+        if(q9a_driver_call(&deps->local_fileman,Q9D_START,(uintptr_t)&fat,sizeof(fat))) goto invalid;
+        s->remote=(struct q9a_rfm_ops){.abi=Q9A_RFM_ABI,.submit=local_submit,
+            .cancel=local_cancel,.poll=local_poll,.interrupt=local_interrupt};
+        deps->remote_state=&deps->local_fileman;
+        memcpy(s->remote_name,name,i+1);
+        if(q9ioman_register_backend(&s->manager,s->remote_name,&s->remote_backend,s)) goto invalid;
+        s->remote_mode=config.mode;s->remote_attached=1;
     } else if(kind==0x8000) {
         if(!deps->switch_fiber || !deps->counter) goto invalid;
         struct q9a_remote_descriptor config;

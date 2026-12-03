@@ -43,9 +43,9 @@ static struct {
 } native_driver_storage[Q9_PI_DRIVER_COUNT];
 static void start_native_drivers(void)
 {
-    static const char *const names[]={"vidpi","usbhost","usbdev"};
+    static const char *const names[]={"vidpi","usbhost","usbdev","sdpi","fatfm"};
     for(unsigned i=0;i<Q9_PI_DRIVER_COUNT;i++) {
-        Q9X_ModDirEntry *m=require_io_module(names[i],Q9X_MT_DRIVER);
+        Q9X_ModDirEntry *m=require_io_module(names[i],i==Q9_PI_FATFM?Q9X_MT_FILEMAN:Q9X_MT_DRIVER);
         if(!q9a_driver_profile(m->module,&m->info)) q9a_kernel_fault();
         size_t size=(size_t)m->info.data_size+4095;
         void *allocation=0;
@@ -66,7 +66,8 @@ static void start_native_drivers(void)
         *d=(struct q9a_driver_instance){(void *)base,(q9a_driver_entry)(uintptr_t)(m->module+m->info.exec_offset)};
         /* Linked for the device lifetime: callbacks and DMA outlive startup.
          * No hot-unload is exposed until each device has quiesced. */
-        if(q9_pi_driver_start(i)) {
+        /* IOMan configures the file manager when its descriptor is attached. */
+        if(i!=Q9_PI_FATFM && q9_pi_driver_start(i)) {
             q9a_puts("Q9 ARM64: native driver failed: ");q9a_puts(names[i]);q9a_puts("\r\n");q9a_kernel_fault();
         }
     }
@@ -81,6 +82,10 @@ static void start_ioman(void)
         .unlink_module = unlink_io_module, .driver_state = driver_state, .driver_size = sizeof(driver_state),
         .console_state = scf_state, .remote_state = remote_state, .remote_size = sizeof(remote_state),
         .transport_state = transport_state, .transport_size = sizeof(transport_state), .path_limit = init_config.paths};
+#ifdef Q9A_BOARD_PI400
+    deps.block=*q9_pi_driver_slot(Q9_PI_SD);
+    deps.local_fileman=*q9_pi_driver_slot(Q9_PI_FATFM);
+#endif
     Q9X_ModDirEntry *m = require_io_module(init_config.ioman, Q9X_MT_SYSTEM);
     q9a_io_init init = (q9a_io_init)(uintptr_t)(m->module + m->info.exec_offset);
     if (init(io_state, sizeof(io_state), &deps, &io) || io.abi != Q9A_IO_ABI ||

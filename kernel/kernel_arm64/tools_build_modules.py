@@ -7,7 +7,7 @@ import os
 import shutil
 import struct
 from module_format import seal, FORMAT_REVISION, MODULE_SYNC
-from device_descriptor import build_descriptor, build_remote_descriptor
+from device_descriptor import build_descriptor, build_remote_descriptor, build_block_descriptor
 from system_image import DISK_COMMANDS, stage
 import subprocess
 import sys
@@ -27,7 +27,7 @@ programs = [('tkvirt', -1), ('rtvirt', -10), ('scpl011', -4), ('scf', -5), ('iom
             ('reboot', 10), ('halt', 11), ('probe', 12), ('spin', 13), ('dump', 14), ('ident', 15), ('tmode', 19), ('dir', 21), ('pwd', 22), ('del', 23), ('load', 27), ('link', 28), ('unlink', 29), ('makdir', 30), ('deldir', 31), ('date', 32)]
 disk_programs = [('diskhello', 25), ('diskother', 26)] if os.environ.get('Q9A_LOAD_TEST') == '1' else []
 if os.environ.get('Q9A_BOARD')=='pi400':
-    programs += [('update', 33),('usbstat',34)]
+    programs += [('update', 33),('usbstat',34),('sdinfo',35)]
     programs=[('tkbcm' if name=='tkvirt' else 'scusb' if name=='scpl011' else name,command) for name,command in programs]
 programs += disk_programs
 if os.environ.get('Q9A_RFM_TEST') == '1': programs += [('rfmcheck', 17), ('scfcheck', 18), ('optcheck', 20)]
@@ -124,7 +124,7 @@ for name, command in programs:
 if pi400:
     driver_env=dict(os.environ,Q9_TOOLS_ROOT=str(tools_root))
     subprocess.run([sys.executable,str(here/'tools_build_drivers.py'),str(out),cc,ld],check=True,env=driver_env)
-    programs += [('vidpi',-11),('usbhost',-12),('usbdev',-13)]
+    programs += [('vidpi',-11),('usbhost',-12),('usbdev',-13),('sdpi',-14),('fatfm',-15)]
 # A descriptor is constant data, not a callable program or system initializer.
 descriptor_path = Path(os.environ.get('Q9A_TERM_CONFIG', here.parents[1]/'driver/scf/scpl011/desc/term.json'))
 descriptor = json.loads(descriptor_path.read_text())
@@ -133,10 +133,10 @@ if name in {n for n, _ in programs} | {'init', 'kernel'}: raise SystemExit('dupl
 module = folder/(name+'.mod')
 module.write_bytes(build_descriptor(descriptor))
 programs.append((name, -7))
-remote_config = json.loads(Path(os.environ.get('Q9A_DD_CONFIG', here.parents[1]/'driver/remote/dwio/desc/dd.json')).read_text())
+remote_config = json.loads(Path(os.environ.get('Q9A_DD_CONFIG', here/'pi400/native/dd.json' if pi400 else here.parents[1]/'driver/remote/dwio/desc/dd.json')).read_text())
 name = remote_config['name']
 if name in {n for n, _ in programs} | {'init', 'kernel'}: raise SystemExit('duplicate remote descriptor name')
-module = folder/(name+'.mod'); module.write_bytes(build_remote_descriptor(remote_config))
+module = folder/(name+'.mod'); module.write_bytes(build_block_descriptor(remote_config) if pi400 else build_remote_descriptor(remote_config))
 programs.append((name,-9))
 # Portable init_data: m_exec locates the configuration table.
 from init_module import build_init
@@ -153,7 +153,7 @@ programs = [(name, by_name[name]) for name in core_order] + [item for item in pr
 built_names={name for name, _ in programs}
 resident_profile=os.environ.get('Q9A_RESIDENT_COMMANDS','core')
 if resident_profile not in ('core','all'): raise SystemExit('Q9A_RESIDENT_COMMANDS must be core or all')
-programs=[item for item in programs if (not pi400 or item[0] not in ('rfm','dwio','dd','rtvirt')) and item not in disk_programs and
+programs=[item for item in programs if (not pi400 or item[0] not in ('rfm','dwio','rtvirt')) and item not in disk_programs and
           (resident_profile=='all' or item[0] not in DISK_COMMANDS)]
 stage(out)
 assembly = ['.section .rodata.bootmodules, "a"']

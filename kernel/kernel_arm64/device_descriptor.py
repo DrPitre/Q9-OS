@@ -5,6 +5,25 @@ import re
 import struct
 from module_format import MODULE_SYNC, FORMAT_REVISION, seal
 
+def build_block_descriptor(config):
+    if set(config)!={'name','manager','driver','partition','mode'}: raise ValueError('invalid block descriptor keys')
+    for key in ('name','manager','driver'):
+        if not isinstance(config[key],str) or not re.fullmatch('[a-z][a-z0-9]{0,30}',config[key]): raise ValueError('invalid '+key)
+    if type(config['partition']) is not int or not 1<=config['partition']<=4: raise ValueError('invalid partition')
+    if type(config['mode']) is not int or not 1<=config['mode']<=3: raise ValueError('invalid mode')
+    entry=88;image=bytearray(entry+72)
+    manager=len(image);image+=config['manager'].encode()+b'\0'
+    driver=len(image);image+=config['driver'].encode()+b'\0'
+    name=len(image);image+=config['name'].encode()+b'\0'
+    struct.pack_into('<QHHHHIIHH',image,entry,0,0,40,1,config['mode'],manager,driver,3,0)
+    struct.pack_into('<8I',image,entry+40,3,72,config['partition'],0,0,0,0,0)
+    struct.pack_into('<HHI',image,0,MODULE_SYNC,FORMAT_REVISION,0)
+    struct.pack_into('<I',image,12,name)
+    struct.pack_into('<HHHH',image,16,0x111,0xf01,0x8000,1)
+    struct.pack_into('<I',image,36,entry)
+    image+=bytes((-(len(image)+4))%16+4)
+    return seal(image)
+
 
 def build_descriptor(config):
     keys = {'name', 'manager', 'driver', 'port', 'irq', 'mode', 'baud', 'clock', 'path_options'}

@@ -1,7 +1,8 @@
 #ifndef Q9_PI_PLATFORM_H
 #define Q9_PI_PLATFORM_H
 #include "../../drivers/native.h"
-enum { Q9_PI_DISPLAY, Q9_PI_USB_HOST, Q9_PI_USB_DEVICE, Q9_PI_DRIVER_COUNT };
+enum { Q9_PI_DISPLAY, Q9_PI_USB_HOST, Q9_PI_USB_DEVICE, Q9_PI_SD, Q9_PI_FATFM, Q9_PI_DRIVER_COUNT };
+int q9_pi_sd_probe(void);
 struct q9a_driver_instance *q9_pi_driver_slot(unsigned);
 int q9_pi_driver_start(unsigned);
 void q9_pi_early_console(void (*)(unsigned char));

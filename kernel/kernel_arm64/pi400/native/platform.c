@@ -8,6 +8,7 @@ struct q9a_driver_instance *q9_pi_driver_slot(unsigned slot)
 { return slot<Q9_PI_DRIVER_COUNT?&drivers[slot]:0; }
 static int64_t invoke(unsigned slot,uint64_t op,uintptr_t a,uintptr_t b)
 { return q9a_driver_call(&drivers[slot],op,a,b); }
+int q9_pi_sd_probe(void) { return (int)invoke(Q9_PI_SD,Q9D_PROBE,0,0); }
 static void diagnostic(unsigned char c)
 {
     if(drivers[Q9_PI_DISPLAY].entry) (void)invoke(Q9_PI_DISPLAY,Q9D_WRITE,c,0);

@@ -30,9 +30,12 @@ flags=['--target=aarch64-none-elf','-mcpu=cortex-a72','-std=c11','-O2','-g','-ff
        '-fno-stack-protector','-fpie','-fvisibility=hidden','-fno-jump-tables','-ffixed-x28','-mgeneral-regs-only',
        '-mstrict-align','-Wall','-Wextra','-Werror','-DQ9A_DRIVER_MODULE=1',
        '-DQ9A_PI_DEBUG='+os.environ.get('Q9A_PI_DEBUG','0'),'-DQ9A_PI_RECOVERY='+os.environ.get('Q9A_PI_RECOVERY','0'),
-       '-I'+str(here),'-I'+str(native),'-I'+str(native/'include'),'-I'+str(tiny/'src'),
+       '-I'+str(repo/'fileman/fatfm/vendor'),'-I'+str(here),'-I'+str(native),'-I'+str(native/'include'),'-I'+str(tiny/'src'),
        '-I'+str(Path(os.environ['Q9_TOOLS_ROOT'])/'ports/arm64/include')]
+fat=repo/'fileman/fatfm'
 groups={
+ 'fatfm':[fat/'fatfm.c',fat/'string.c',fat/'vendor/ff.c',fat/'vendor/ffunicode.c',common],
+ 'sdpi':[repo/'driver/block/pi400/device.c',repo/'driver/block/pi400/sdhost.c',common],
  'vidpi':[video/'display.c',video/'framebuffer.c',common],
  'usbhost':[usb/'pi400/keyboard.c',usb/'pi400/pcie.c',usb/'host/bus.c',usb/'host/keyboard.c',usb/'xhci/xhci.c',common],
  'usbdev':[usb/'pi400/device.c',*[tiny/'src'/p for p in ['tusb.c','common/tusb_fifo.c','device/usbd.c',
@@ -50,6 +53,6 @@ for name,sources in groups.items():
     rows=subprocess.check_output(['llvm-nm','-n',str(elf)],text=True).splitlines()
     symbols={r.split()[2]:int(r.split()[0],16) for r in rows if len(r.split())==3}
     packed=bytearray(build_shared(elf.read_bytes(),symbols['q9a_module_name'],stack_size=0))
-    struct.pack_into('<HH',packed,0x12,0xe01,0xa000)
+    struct.pack_into('<HH',packed,0x12,0xd01 if name=='fatfm' else 0xe01,0xa000)
     (out/'modules'/(name+'.mod')).write_bytes(seal(packed))
     print(f'Built {name}.mod: {len(packed)} bytes, {struct.unpack_from("<I",packed,0x2c)[0]} bytes private state')

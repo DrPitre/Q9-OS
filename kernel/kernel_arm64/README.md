@@ -557,3 +557,51 @@ flag can cause a correctly received SET_ADDRESS request to be processed as zero
 at `-O2`. `tests/usb/device_queue_test.c` covers that failure with the actual
 TinyUSB queue implementation (compile with the native TinyUSB includes and the
 same aliasing flag).
+## Pi 400 SD and FAT32
+
+The native Pi image includes `sdpi`, a separate driver module with private
+state. `sdinfo` initializes the BCM2711 EMMC2 controller on demand, identifies
+an SDHC/SDXC card, reads sector zero twice, compares the results, and reads
+the boot sector of each in-bounds primary MBR partition. It reports card size,
+clock, partition locations, and FAT boot-sector hints. Normal boot stays quiet.
+
+The SD transport uses single-sector 512-byte PIO reads and writes, one-bit
+signaling at up to 25 MHz, and no DMA. `sdinfo` itself remains read-only.
+`fatfm` is an independent file-manager module with private state. IOMan attaches
+it to `/dd` using `pi400/native/dd.json`, which selects primary MBR partition 1.
+It supports open/create/read/write/readln/writeln/seek/close, directory enumeration,
+mkdir/delete, chdir, size/position/descriptor queries, and truncation/extension.
+File loading uses the existing kernel loader through these normal I/O services.
+
+The block device is initialized on the first `sdinfo` or `/dd` operation. Normal
+boot stays quiet. The file manager verifies the partition and FAT32 volume, bounds
+all filesystem I/O to that partition, and synchronizes file data and metadata after
+writes. The MBR and other partitions are never exposed to FatFs for writing.
+
+See [the file-manager notes](../../fileman/fatfm/README.md) for configuration,
+filename/attribute limits and tests. The host image tests and packaged ARM64
+IOMan integration test pass. Native SD initialization has been confirmed on the
+Pi 400; FAT32 directory/file hardware verification is still pending.
+Standard-capacity SDSC, SDUC, GPT, extended partitions, exFAT, filesystem formatting,
+and persistent boot-image installation are not supported by this implementation.
+
+An absent or unsupported card does not prevent booting the shell or running the
+USB updater. Controller failures have deadlines and retain diagnostic state.
+After a filesystem I/O error, that mount rejects further operations until reboot,
+preventing retries from writing through stale cached metadata.
+
+Hardware references:
+
+- [Raspberry Pi BCM2711 device tree](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/arch/arm/boot/dts/broadcom/bcm2711.dtsi)
+- [Pi 400 firmware GPIO assignments](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/arch/arm/boot/dts/broadcom/bcm2711-rpi-400.dts)
+- [Firmware power and clock mailbox interface](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface)
+
+Run the host model with sanitizers:
+
+```sh
+SDKROOT=$(xcrun --sdk macosx --show-sdk-path) /usr/bin/clang \
+  -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined \
+  kernel/kernel_arm64/tests/sd/sdhost_test.c driver/block/pi400/sdhost.c \
+  -o /private/tmp/q9-sdhost-test
+/private/tmp/q9-sdhost-test
+```

@@ -34,7 +34,7 @@ def expect(marker, start=0):
     while marker not in log[start:]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise AssertionError(f'timed out waiting for {marker!r}')
+            raise AssertionError(f'timed out waiting for {marker!r}; console tail: {bytes(log[-2000:])!r}')
         for key, _ in selector.select(remaining):
             data = os.read(key.fileobj.fileno(), 4096)
             if not data:

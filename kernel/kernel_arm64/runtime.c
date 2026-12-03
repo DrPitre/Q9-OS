@@ -1,6 +1,6 @@
 /* ARM64 execution layer: EL0 processes, timer-preemptive scheduling and Q9 modules. */
 #include "abi.h"
-#include "platform.h"
+#include "boot_environment.h"
 #include "boot_info.h"
 #include "system.h"
 #include "sleep.h"
@@ -23,6 +23,10 @@ extern void q9a_early_putchar(unsigned char);
 extern const void *q9a_boot_context(void);
 extern void q9a_set_console(void (*)(void *,unsigned char),void *);
 extern void q9a_power(uint64_t);
+extern void q9a_idle(void);
+extern int q9a_firmware_call(volatile uint32_t *);
+extern const struct q9a_boot_environment *q9a_environment(void);
+extern void q9a_platform_set(const struct q9a_platform_ops *);
 extern void q9a_vectors(void);
 extern void q9a_switch_fiber(struct q9a_fiber *,const struct q9a_fiber *);
 extern void q9a_enter_user(struct frame *) __attribute__((noreturn));

@@ -8,6 +8,8 @@
 #include "../module_bytes.h"
 #endif
 #include "../platform.h"
+extern int q9_boot_environment(struct q9a_boot_environment *,const void *,const struct q9a_boot_info *);
+static struct q9a_boot_environment environment;
 #ifdef Q9A_BOARD_PI400
 static unsigned char firmware_tree[256*1024] __attribute__((aligned(16)));
 extern void q9_pi_video_init(void);
@@ -97,21 +99,22 @@ void q9boot_main(const void *firmware_dtb)
     for(uintptr_t p=KERNEL_ADDRESS;p<KERNEL_ADDRESS+handoff.count;p+=line_size)
         __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" : : : "memory");
-    ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)
-        (KERNEL_ADDRESS+Q9A_BOOT_ENTRY_OFFSET))(&handoff,
+    const void *tree=0;
 #ifdef Q9A_BOARD_PI400
-        firmware_tree
-#else
-        0
+    tree=firmware_tree;
 #endif
-        );
+    if(q9_boot_environment(&environment,tree,&handoff)) {
+        put("Q9 boot: invalid usable memory map\r\n");for(;;) __asm__ volatile("wfe");
+    }
+    ((void (*)(const struct q9a_boot_info *,const struct q9a_boot_environment *))(uintptr_t)
+        (KERNEL_ADDRESS+Q9A_BOOT_ENTRY_OFFSET))(&handoff,&environment);
 #else
     const uint8_t *m = q9boot_kernel;
     size_t available = (size_t)(q9boot_kernel_end - m);
-    if (!q9a_module_integrity(m, available) || q9boot_kernel_profile[0] != Q9A_ABI_REV) fail();
+    if (!q9a_module_integrity(m, available) || (q9boot_kernel_profile[0] != Q9A_ABI_REV || q9boot_kernel_profile[1] != 0)) fail();
     uint32_t size = q9a_read32(m + 4), entry = q9a_read32(m + 0x24), name = q9a_read32(m + 0xc);
     uint32_t bss = q9a_read32(m + 0x2c), stack = q9a_read32(m + 0x30);
-    uint64_t address = q9boot_kernel_profile[1];
+    uint64_t address = KERNEL_ADDRESS;
     if (size != available || address != KERNEL_ADDRESS || size > 0x100000 ||
         entry < 0x58 || entry >= size - 4 || (entry & 3) ||
         name < 0x58 || name >= size - 4 || bss > 0x800000 || stack != 0x10000 ||
@@ -131,16 +134,15 @@ void q9boot_main(const void *firmware_dtb)
     for (uintptr_t p = address; p < address + size; p += line_size)
         __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" : : : "memory");
-#ifdef Q9A_BOARD_PI400
-    struct q9a_boot_info handoff=q9a_boot_info;
-    handoff.early_put=q9_pi_video_put;
-    ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)(address + entry))(&handoff,firmware_tree);
-#else
-    (void)firmware_dtb;
     struct q9a_boot_info handoff=q9a_boot_info;
     handoff.early_put=early_put;
-    ((void (*)(const struct q9a_boot_info *))(uintptr_t)(address + entry))(&handoff);
+    const void *tree=0;
+#ifdef Q9A_BOARD_PI400
+    tree=firmware_tree;
 #endif
+    if(q9_boot_environment(&environment,tree,&handoff)) fail();
+    ((void (*)(const struct q9a_boot_info *,const struct q9a_boot_environment *))(uintptr_t)
+        (address+entry))(&handoff,&environment);
     fail();
 #endif
 #if defined(Q9A_SD_BOOT) || defined(Q9A_RAW_BOOT)

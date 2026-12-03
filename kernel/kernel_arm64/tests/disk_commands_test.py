@@ -13,7 +13,7 @@ import time
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 from system_image import DISK_COMMANDS
-out = root/'build'
+out = Path(os.environ.get('Q9A_TEST_BUILD_DIR', root/'build'))
 boot_names = json.loads((out/'bootmodules.json').read_text())
 assert not set(DISK_COMMANDS).intersection(boot_names), boot_names
 for name in DISK_COMMANDS:

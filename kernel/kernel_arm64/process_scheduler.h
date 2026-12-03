@@ -54,12 +54,7 @@ static struct frame *schedule(void)
             set_state(chosen,Q9A_RUNNING); chosen->slice_remaining=init_config.slice;
             current=chosen; resumed_at=counter(); return &chosen->frame;
         }
-#ifdef Q9A_BOARD_PI400
-        /* Poll the native USB device controller while idle. */
-        __asm__ volatile("msr daifclr, #2; yield; msr daifset, #2" : : : "memory");
-#else
-        __asm__ volatile("msr daifclr, #2; wfi; msr daifset, #2" : : : "memory");
-#endif
+        q9a_idle();
     }
 }
 

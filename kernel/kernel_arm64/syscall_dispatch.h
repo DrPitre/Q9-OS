@@ -98,7 +98,7 @@ struct frame *q9a_exception(struct frame *frame, uint64_t syndrome)
             f->x[0]=(uint64_t)(int64_t)io.control(io_state,(uint32_t)a);break;
         }
         q9a_puts(a ? "Rebooting.\r\n" : "Shutting down.\r\n");
-        q9a_power(a ? 0x84000009 : 0x84000008); break;
+        q9a_power(a ? Q9A_POWER_RESET : Q9A_POWER_OFF); break;
     default: break;
     }
     if(retry && current->pid==entered_pid && current->state && current->state==Q9A_RUNNING &&

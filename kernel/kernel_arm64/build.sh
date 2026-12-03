@@ -40,9 +40,8 @@ case "${Q9A_BOARD:-virt}" in
         esac
         export Q9A_INIT_CONFIG=${Q9A_INIT_CONFIG:-"$here/pi400/native/init.json"}
         export Q9A_TERM_CONFIG=${Q9A_TERM_CONFIG:-"$here/pi400/native/term.json"}
-        sed 's/0x40200000/0x00200000/g' "$here/kernel.ld" > "$out/kernel-pi.ld"
         sed -e 's/0x40080000/0x00080000/g' -e 's/0x40200000/0x00200000/g' "$here/boot/boot.ld" > "$out/boot-pi.ld"
-        kernel_script="$here/pi400/native/kernel.ld"; boot_script="$out/boot-pi.ld"
+        boot_script="$out/boot-pi.ld"
         if [ "${Q9A_MMU:-off}" != off ]; then echo "Native Pi currently requires Q9A_MMU=off" >&2; exit 2; fi ;;
     *) echo "Q9A_BOARD must be virt or pi400" >&2; exit 2 ;;
 esac
@@ -50,32 +49,28 @@ case "${Q9A_MMU:-off}" in
     off) ;;
     identity)
         defs="$defs -DQ9A_IDENTITY_MMU=1"
-        # Translation tables require page-aligned BSS; keep CRC at the file/BSS boundary.
-        sed 's/ALIGN(\. + 4, 16)/ALIGN(. + 4, 4096)/' "$here/kernel.ld" > "$out/kernel.ld"
-        kernel_script="$out/kernel.ld" ;;
+        ;;
     *) echo "Q9A_MMU must be off or identity" >&2; exit 2 ;;
 esac
+kernel_defs=
+if [ "${Q9A_VARIANT:-console}" = test ]; then kernel_defs=-DQ9A_TEST; fi
 python3 "$here/tools_build_modules.py" "$out" "$cc" "$ld"
 # Reuse Q9's existing arena, module validation and directory implementations.
-for source in "$here/main.c" "$here/identity_mmu.c" "$here/runtime.c" "$here/context.S" "$here/entry.S" "$here/kernel_header.S" \
+for source in "$here/main.c" "$here/runtime.c" "$here/context.S" "$here/entry.S" "$here/kernel_header.S" \
     "$common/q9x86_arena.c" "$common/q9x86_module.c" "$common/q9x86_moddir.c" \
     "$common/q9x86_string.c" "$common/q9x86_initmod.c"; do
     name=$(basename "$source"); name=${name%.*}
     "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -std=c11 -O2 -g \
-        -ffreestanding -fno-builtin -fno-stack-protector -fno-pic \
-        $defs -DQ9X_MODULE_SYNC=0xFF79U -mgeneral-regs-only -mstrict-align -Wall -Wextra -Werror -I"$common" \
+        -ffreestanding -fno-builtin -fno-stack-protector -fpie -fvisibility=hidden -fno-jump-tables \
+        $kernel_defs -DQ9X_MODULE_SYNC=0xFF79U -mgeneral-regs-only -mstrict-align -Wall -Wextra -Werror -I"$common" \
         -c "$source" -o "$out/$name.o"
 done
 # Paths are passed as distinct arguments, including workspaces with spaces.
 set --
-for name in main identity_mmu runtime context entry kernel_header q9x86_arena q9x86_module q9x86_moddir q9x86_string q9x86_initmod; do
+for name in main runtime context entry kernel_header q9x86_arena q9x86_module q9x86_moddir q9x86_string q9x86_initmod; do
     set -- "$@" "$out/$name.o"
 done
-if [ "${Q9A_BOARD:-virt}" = pi400 ]; then
-    sh "$here/pi400/native/build_platform.sh" "$out" "$cc"
-    for object in "$out"/pinative_*.o; do set -- "$@" "$object"; done
-fi
-"$ld" -m aarch64elf -T "$kernel_script" --build-id=none \
+"$ld" -m aarch64elf --emit-relocs --no-relax -T "$kernel_script" --build-id=none \
     -o "$out/q9arm64.elf" "$@"
 echo "Built $out/q9arm64.elf"
 
@@ -109,7 +104,17 @@ for source in "$@"; do
         -fno-builtin -fno-stack-protector -mgeneral-regs-only -mstrict-align \
         -Wall -Wextra -Werror $defs -c "$source" -o "$out/boot_$name.o"
 done
-set -- "$out/boot_entry.o" "$out/boot_loader.o"
+set -- "$out/boot_entry.o" "$out/boot_loader.o" "$out/q9x86_string.o"
+for source in "$here/boot/environment.c" "$here/identity_mmu.c"; do
+    name=$(basename "$source" .c)
+    "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -O2 -ffreestanding -fno-builtin -mgeneral-regs-only \
+        -mstrict-align -Wall -Wextra -Werror $defs -I"$common" -c "$source" -o "$out/boot_$name.o"
+    set -- "$@" "$out/boot_$name.o"
+done
+if [ "${Q9A_BOARD:-virt}" = pi400 ]; then
+    Q9_TOOLS_ROOT=${Q9_TOOLS_ROOT:-"$here/../../../Q9-Tools"} sh "$here/pi400/native/build_platform.sh" "$out" "$cc"
+    set -- "$@" "$out/pinative_memory.o" "$out/pinative_firmware.o"
+fi
 if [ "${Q9A_BOOT_SOURCE:-embedded}" = embedded ]; then
     set -- "$@" "$out/boot_kernel_payload.o" "$out/boot_bootmodules.o"
 elif [ "$Q9A_BOOT_SOURCE" = memory ]; then
@@ -128,7 +133,7 @@ if [ "${Q9A_BOARD:-virt}" = pi400 ]; then
         -DQ9A_PI_DEBUG=${Q9A_PI_DEBUG:-0} -c "$here/../../driver/video/pi400/display.c" -o "$out/boot_pi_video.o"
     "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -O2 -ffreestanding -fno-builtin -mgeneral-regs-only \
         -c "$here/../../driver/video/pi400/framebuffer.c" -o "$out/boot_pi_framebuffer.o"
-    set -- "$@" "$out/boot_pi_video.o" "$out/boot_pi_framebuffer.o" "$out/pinative_firmware.o" "$out/pinative_memory.o" "$out/q9x86_string.o"
+    set -- "$@" "$out/boot_pi_video.o" "$out/boot_pi_framebuffer.o"
 fi
 "$ld" -m aarch64elf -T "$boot_script" --build-id=none -o "$out/q9boot.elf" "$@"
 echo "Built $out/q9boot.elf (Q9 module boot loader)"

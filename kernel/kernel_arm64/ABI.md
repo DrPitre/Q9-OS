@@ -49,26 +49,46 @@ may be loaded from disk through Q$Load or the fork fallback.
 
 ## Kernel system module and boot handoff
 
-`kernel.mod` uses the same header/tag/parity/CRC contract. Its entry offset
-is taken from the linked `_start` symbol rather than assumed to be 0x58.
-Its preferred physical load address, `0x40200000`, is held in the
-loader bundle profile alongside the AArch64 execution ABI tag, outside the
-module header. The loader requires that address; relocating the kernel is not
-implemented. M$Data at 0x2c is the zero-filled BSS extent after the image;
-M$Stack at 0x30 reserves 64 KiB following it. The file/BSS boundary is aligned
-to 16 bytes. Kernel mutable state lives outside the checksummed image in BSS.
+`kernel.mod` uses the portable revision-2 header, parity and CRC. There is
+one ARM64 kernel binary for Pi and QEMU. It is linked at zero, with an entry
+offset of `0x800`, and must be loaded on a 4096-byte boundary. The two loaders
+currently use `0x00200000` and `0x40200000`; neither address is a kernel constant.
 
-QEMU loads `q9boot.elf` at `0x40080000`. The loader validates the system module,
-copies it and initializes its BSS/stack reservation, publishes instructions
-to the instruction cache, and calls its recorded entry in EL1. x0 points to
-`q9a_boot_info` (`boot_info.h`): magic 0x5141424f4f543031, count, and a pointer
-to start/end/ABI records for boot module images. The table and boot module images
-remain resident in the boot region below `0x40200000`; the kernel checks their
-ranges before validation/registration. The kernel has one permanent directory
-link and cannot be forked as a user program.
+The kernel's immutable image includes the initialized-data load copy. Writable
+state is at load-base + `0x200000`; BSS and the 64 KiB kernel stack are reserved
+by the common linker layout. M$Data describes the runtime extent following the
+file image and M$Stack describes the stack. The native profile at `0x58` is
+`<QII`: magic `0x315049434b394151`, fixup count, reserved zero, followed by sorted
+32-bit offsets into initialized writable data. Each record identifies an aligned
+64-bit pointer to which entry adds the actual image base. The build rejects
+absolute code relocations and fixups outside writable data. No executable or
+checksummed bytes are changed at entry. M$IDATA and M$IDREF remain zero for
+this kernel-specific profile; user and device module data tables are unchanged.
 
-These are draft ARM64 boot/module extensions, not claims that a 68k or x86
-kernel can run unchanged under this loader.
+At EL1 entry, x0 points to `q9a_boot_info` (`boot_info.h`), and x1 points to
+`q9a_boot_environment` (`boot_environment.h`). The latter has a magic, ABI and
+structure size, physical loader/stream/module bounds, an opaque firmware context,
+and up to 64 sorted page-aligned usable memory ranges. An optional loader-owned
+`activate_memory` callback enables platform MMU/cache mappings after the kernel
+validates and places boot modules; its entry must be inside the loader region. Loaders exclude firmware,
+boot images, module scratch, kernel state and stacks from those ranges. The
+kernel rejects unsupported contracts and memory overlapping known boot regions.
+The raw-stream magic makes count a byte length and modules a byte-buffer pointer;
+the kernel checks every module and builds the normal start/end/ABI directory.
+The legacy embedded loader can still supply the ordinary module directory.
+
+A system module named `platform` exports `q9a_platform_init`. It fills a
+versioned `q9a_platform_ops` with idle, power/reset and optional firmware-call
+callbacks. The kernel validates callback addresses against the module and holds
+a permanent link. IOMan receives the optional firmware service without the
+kernel knowing its hardware meaning. Timer and interrupt-controller operations
+remain in the init-selected ticker module. The platform module has no user
+syscall interface. The kernel itself contains no board-selection conditionals,
+firmware parser, device registers, or fixed physical link address.
+
+The kernel has one permanent directory link and cannot be forked as a user
+program. These are native ARM64 contracts, not a claim that a 68k or x86 kernel
+can run unchanged under this loader.
 
 ## Service entry
 

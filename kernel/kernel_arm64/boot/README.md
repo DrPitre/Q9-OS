@@ -13,12 +13,12 @@ It performs storage and buffer-bound checks, not module validation or RAM sizing
 `q9boot` is a concatenation of complete Q9 modules without padding: kernel first,
 then the startup modules selected by `tools_build_modules.py`. The kernel validates
 header parity and CRCs, places modules on page boundaries, validates their types
-and native profiles, registers them, discovers RAM from the firmware device tree,
-and starts the system. The kernel has no FAT lookup or `q9boot` filename policy.
+and native profiles, registers them, and starts the system. The loader supplies
+normalized usable RAM from the firmware device tree and board reservations. The kernel has no FAT lookup or `q9boot` filename policy.
 The existing runtime command-loading service is a separate facility.
 
 The default SD build leaves all 28 utility commands out of the bootfile and stages them in
-`CMDS`. Sysgo selects `/dd/CMDS` as the execution directory. Drivers, file manager,
+`CMDS`. Sysgo selects `/dd/CMDS` as the execution directory. The platform module, drivers, file manager,
 IOMan, descriptors, init, shell remain available
 in the bootfile. The FAT32 manager (`fatfm`), SD driver (`sdpi`) and disk
 descriptor (`dd`) follow IOMan, ahead of console modules.
@@ -55,7 +55,8 @@ module loader and all resident commands by default.
 The bootstrap reads at most 1 MiB into `0x800000`, copies the bytes to `0x200000`,
 and enters at `0x200800`. The linker asserts that this entry has not moved.
 The raw handoff supplies a magic, buffer pointer, byte length and early-console
-callback, alongside the preserved firmware DTB. The bootstrap never reads an
+callback. A versioned environment supplies memory/scratch bounds and the
+preserved firmware DTB as an opaque platform context. The bootstrap never reads an
 OS-9 module header. The untouched staging copy lets the kernel clear its own BSS
 before processing the stream. Kernel entry must therefore be intact enough to
 execute its validation code; this is not authenticated boot.
@@ -75,7 +76,8 @@ python3 kernel/kernel_arm64/tests/boot/entry_test.py kernel/kernel_arm64/build/s
 The host test uses the real read-only FatFs adapter against a fragmented FAT32
 fixture under ASan/UBSan. It covers missing/truncated/oversized files, invalid
 partitions, read failures and kernel CRC rejection, and checks that no disk bytes
-change. The ARM64 test boots the actual kernel entry in QEMU raspi4b with a raw
-handoff and verifies both success and corrupt-module rejection. It stops before
+change. The ARM64 test builds the shared test kernel and executes the exact same bytes
+at the virt and Pi load addresses on QEMU virt/raspi4b. It verifies successful
+entry, corrupt-module rejection and malformed environment rejection. It stops before
 driver startup; physical Pi SD boot and disk-command execution still require
 hardware confirmation.

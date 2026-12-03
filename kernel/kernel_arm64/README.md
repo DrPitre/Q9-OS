@@ -5,8 +5,8 @@ The default system provides q9sh, timer-preempted processes, native IOMan/SCF,
 and disk commands served by the Swift DriveWire RFM server.
 
 For a Pi 400 running 64-bit Linux, [the KVM launcher](pi400/README.md) runs
-this system on the Pi CPU with virtual hardware. Standalone Pi boot remains
-separate work; the Linux host supplies its display, keyboard and USB support.
+this system on the Pi CPU with virtual hardware. Native Pi SD boot uses the
+same ARM64 kernel module with separate Pi platform and device modules.
 
 ## Build and run
 
@@ -44,6 +44,41 @@ All 24 utility commands live in `CMDS`, outside `q9boot`. The bootfile retains
 the kernel, startup configuration, drivers, file managers, `sysgo`, and `q9sh`.
 A standalone QEMU boot without DriveWire can start the shell but cannot load
 the disk commands.
+
+## Shared ARM64 kernel
+
+Pi and QEMU builds produce byte-for-byte identical `kernel.mod` files when
+built with the same console/test variant. The image is linked at zero and
+runs at any supported page-aligned load address; the loaders currently choose
+`0x00200000` for Pi and `0x40200000` for QEMU. Initialized absolute pointers
+are relocated into private writable state. The checksummed code/load image
+is never patched. Board flags, firmware routines and MMIO constants are not
+compiled into the kernel.
+
+The versioned `boot_environment.h` contract supplies usable physical memory,
+loader/module/stream bounds, and an opaque firmware context. The Pi loader
+parses firmware RAM and excludes reservations; the virt loader supplies the
+configured 128 MiB RAM layout, reserving its first 16 MiB. QEMU therefore has
+112 MiB available to the allocator, rather than the former fixed 1 MiB heap.
+The configured RAM size in the virt loader and launcher must agree.
+
+Each bootfile contains a system module named `platform`. Its implementation
+supplies idle, power/reset and optional firmware operations. Init-selected
+ticker modules own timer/GIC operations; descriptor-selected drivers own device
+I/O. The kernel validates and permanently links the platform module before
+initializing IOMan. Early output is a loader callback. The kernel does not
+interpret the firmware device tree.
+
+Verification:
+
+```sh
+python3 tests/boot/relocation_test.py build/test
+python3 tests/boot/kernel_identity_test.py build build/platform-pi
+```
+
+The relocation test uses the shared test variant on QEMU `virt` and `raspi4b`,
+including CRC and malformed boot-contract rejection. It stops before native
+driver startup; this does not replace a physical Pi boot check.
 
 ## Shell
 
@@ -265,13 +300,11 @@ remain unsupported. See ABI.md for group-reuse limits and the native execution
 prefix. Run `python3 tests/module_loading_test.py` for real DriveWire coverage.
 
 
-The default boot image excludes these disk commands: `version`, `uptime`,
-`echo`, `sleep`, `dir`, `pwd`, `dump`, `ident`, `tmode`, `del`, `load`, `link`, `unlink`, `makdir` and `deldir`. They are stored
-as extensionless executable module files in `/dd/CMDS`, loaded on demand, and
-unloaded after their last link is released. `sysgo`, `q9sh`, `mdir`, `mfree`,
-`procs`, `reboot`, `halt` and diagnostics remain resident. No filesystem or
-server is needed for those recovery commands. If CMDS cannot be selected,
-sysgo reports it and still starts the resident shell.
+The default boot image excludes all 24 utility commands. They are stored as
+extensionless executable module files in `/dd/CMDS` and loaded on demand.
+The bootfile retains `sysgo` and `q9sh` as startup processes, along with the
+kernel, platform, configuration, managers and drivers. If CMDS cannot be
+selected, sysgo reports it and still starts the resident shell.
 
 `Q9A_RESIDENT_COMMANDS=all sh build.sh` builds the explicit all-resident test
 profile; the normal default is `core`. Isolated console and attachment tests

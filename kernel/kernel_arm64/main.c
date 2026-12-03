@@ -1,26 +1,18 @@
 /* Q9 ARM64 cold start, UART and allocator bring-up; then enter the process runtime. */
 #include <stdint.h>
 #include "boot_info.h"
-#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
 #include "boot_modules.h"
 #include "q9x86_string.h"
-#endif
-#include "platform.h"
-#ifdef Q9A_BOARD_PI400
-#include "pi400/native/memory.h"
-extern int q9_pi_memory_reservations(struct q9_memory_map *);
-extern unsigned char __data_load[],__data_start[],__data_end[];
-extern void q9_pi_power(uint64_t);
-#endif
 #include "q9x86_arena.h"
 #include "q9x86_errno.h"
 
-#ifdef Q9A_IDENTITY_MMU
-#define HEAP_ALIGNMENT 4096
-#else
-#define HEAP_ALIGNMENT 16
-#endif
-static unsigned char heap[1024 * 1024] __attribute__((aligned(HEAP_ALIGNMENT)));
+static const struct q9a_boot_environment *environment;
+static struct q9a_platform_ops platform_ops;
+const struct q9a_boot_environment *q9a_environment(void) { return environment; }
+void q9a_platform_set(const struct q9a_platform_ops *ops) { platform_ops=*ops; }
+void q9a_idle(void) { platform_ops.idle(); }
+int q9a_firmware_call(volatile uint32_t *message)
+{ return platform_ops.firmware_call?platform_ops.firmware_call(message):0; }
 
 static void (*early_console)(unsigned char);
 static void (*runtime_console)(void *,unsigned char);
@@ -47,29 +39,9 @@ static void finish(unsigned int result)
 
 #endif
 
-void q9a_power(uint64_t operation)
-{
-#ifdef Q9A_BOARD_PI400
-    q9_pi_power(operation);
-#else
-    register uint64_t function __asm__("x0") = operation;
-    __asm__ volatile("hvc #0" : "+r"(function) : : "x1", "x2", "x3", "memory");
-#endif
-}
-
-#if defined(Q9A_BOARD_PI400) && Q9A_PI_DEBUG
-static void memory_amount(uint64_t bytes)
-{
-    char digits[24];unsigned n=0;uint64_t value=bytes/1024;
-    do { digits[n++]=(char)('0'+value%10);value/=10; } while(value);
-    while(n) q9a_putchar((unsigned char)digits[--n]);
-    q9a_puts(" KiB");
-}
-#endif
-extern void q9a_enable_identity_mmu(void *, size_t);
+void q9a_power(uint64_t operation) { if(platform_ops.power) platform_ops.power(operation); }
 extern void q9a_start_runtime(Q9X_Arena *, uint64_t, uint64_t, const struct q9a_boot_info *);
 
-#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
 static int boot_read(void *context,void *out,size_t size)
 {
     const uint8_t **source=context;
@@ -78,15 +50,15 @@ static int boot_read(void *context,void *out,size_t size)
 static const struct q9a_boot_info *prepare_boot(const struct q9a_boot_info *input)
 {
     uintptr_t p=(uintptr_t)input;
-    if(p<Q9A_BOOT_ADDRESS || p>Q9A_KERNEL_ADDRESS-sizeof(*input)) return 0;
-    if(input->magic!=Q9A_BOOT_FILE_MAGIC) return input;
-    if((uintptr_t)input->modules!=Q9A_BOOT_FILE_ADDRESS ||
-       input->count>Q9A_BOOT_FILE_LIMIT || input->count<Q9A_BOOT_ENTRY_OFFSET+4) return 0;
-    struct q9a_boot_info *output=(void *)Q9A_BOOT_POOL_ADDRESS;
-    struct q9a_boot_module *modules=(void *)(Q9A_BOOT_POOL_ADDRESS+0x40);
+    if(p<environment->loader_start || p>environment->loader_end-sizeof(*input)) return 0;
+    if(input->magic!=Q9A_BOOT_FILE_MAGIC) return input->magic==Q9A_BOOT_MAGIC?input:0;
+    if((uintptr_t)input->modules!=environment->stream_start ||
+       input->count!=environment->stream_size || input->count>Q9A_BOOT_FILE_LIMIT || input->count<Q9A_BOOT_ENTRY_OFFSET+4) return 0;
+    struct q9a_boot_info *output=(void *)(uintptr_t)environment->module_start;
+    struct q9a_boot_module *modules=(void *)(uintptr_t)(environment->module_start+0x40);
     const uint8_t *source=(const void *)input->modules,*kernel;
     size_t size;
-    if(q9_boot_bundle(boot_read,&source,input->count,(void *)(Q9A_BOOT_POOL_ADDRESS+0x1000),0xff000,
+    if(q9_boot_bundle(boot_read,&source,input->count,(void *)(uintptr_t)(environment->module_start+0x1000),environment->module_size-0x1000,
                       modules,output,&kernel,&size)) return 0;
     extern const uint8_t q9a_kernel_module[],__bss_start[];
     /* The raw stream must begin with this exact kernel image. All format,
@@ -97,36 +69,50 @@ static const struct q9a_boot_info *prepare_boot(const struct q9a_boot_info *inpu
     output->early_put=input->early_put;
     return output;
 }
-#endif
-void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
+void q9a_main(const struct q9a_boot_info *boot_info, const struct q9a_boot_environment *env)
 {
-    (void)boot_info;
-    (void)firmware_dtb;
-#ifdef Q9A_BOARD_PI400
-    for(size_t i=0;i<(size_t)(__data_end-__data_start);i++) __data_start[i]=__data_load[i];
-#endif
-#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
-    /* Diagnostics use the bootstrap console until native drivers start. */
-    if((uintptr_t)boot_info>=Q9A_BOOT_ADDRESS && (uintptr_t)boot_info<=Q9A_KERNEL_ADDRESS-sizeof(*boot_info))
+    if(!env || env->magic!=Q9A_BOOT_ENV_MAGIC || env->abi!=Q9A_BOOT_ENV_ABI ||
+       env->size!=sizeof(*env) || !env->memory_count || env->memory_count>Q9A_BOOT_MEMORY_RANGES ||
+       env->loader_start>=env->loader_end || env->loader_end-env->loader_start<sizeof(*boot_info) ||
+       (env->stream_size && env->module_size<0x2000) || env->module_size>0x100000 || (env->module_start&4095) ||
+       env->module_start>UINTPTR_MAX-env->module_size ||
+       env->stream_start>UINTPTR_MAX-env->stream_size) goto fail;
+    extern const uint8_t q9a_kernel_module[],__stack_top[];
+    uintptr_t kernel_start=(uintptr_t)q9a_kernel_module,kernel_end=(uintptr_t)__stack_top;
+    if(env->module_start<env->loader_end || env->module_start+env->module_size>kernel_start ||
+       (env->stream_size && env->stream_start<kernel_end && env->stream_start+env->stream_size>env->loader_start)) goto fail;
+    environment=env;
+    if((uintptr_t)boot_info>=env->loader_start && (uintptr_t)boot_info<=env->loader_end-sizeof(*boot_info))
         early_console=boot_info->early_put;
     boot_info=prepare_boot(boot_info);
     if(!boot_info) {
-        q9a_puts("Q9 kernel: invalid boot module stream\r\n");
-        goto fail;
+        q9a_puts("Q9 kernel: invalid boot module stream\r\n");goto fail;
     }
-#endif
-#if !defined(Q9A_BOARD_PI400) && !defined(Q9A_RAW_BOOT)
-    if(boot_info) early_console=boot_info->early_put;
-#endif
+    if(env->activate_memory) {
+        uintptr_t entry=(uintptr_t)env->activate_memory;
+        if(entry<env->loader_start || entry>=env->loader_end) goto fail;
+        env->activate_memory();
+    }
+    platform_boot_context=env->firmware_context;
     static Q9X_Arena arena;
     void *first = 0, *second = 0;
     size_t a = 1, b = 4097;
     uint64_t level, start, now, frequency;
     __asm__ volatile("mrs %0, CurrentEL" : "=r"(level));
     if (level != 4 || sizeof(void *) != 8) goto fail;
-    q9a_enable_identity_mmu(heap,sizeof(heap));
     Q9X_ArenaInit(&arena);
-    if (Q9X_ArenaAddRegion(&arena, heap, sizeof(heap)) != Q9_ERR_OK) goto fail;
+    uint64_t previous=0;
+    for(uint64_t i=0;i<env->memory_count;i++) {
+        uint64_t start=env->memory[i].start,end=env->memory[i].end;
+        if((start&4095) || (end&4095) || start>=end || start<previous ||
+           (start<env->loader_end && end>env->loader_start) ||
+           (start<env->module_start+env->module_size && end>env->module_start) ||
+           (start<kernel_end && end>kernel_start) ||
+           (env->stream_size && start<env->stream_start+env->stream_size && end>env->stream_start) ||
+           Q9X_ArenaAddRegion(&arena,(void *)(uintptr_t)start,end-start)!=Q9_ERR_OK) goto fail;
+        previous=end;
+    }
+    size_t total=arena.free_size;
     if (Q9X_ArenaAlloc(&arena, &a, &first) != Q9_ERR_OK || a != 16) goto fail;
     if (Q9X_ArenaAlloc(&arena, &b, &second) != Q9_ERR_OK || b != 4112) goto fail;
     if (first == second || ((uintptr_t)first & 15) || ((uintptr_t)second & 15)) goto fail;
@@ -135,7 +121,7 @@ void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
     if (*(volatile uint64_t *)first != UINT64_C(0x123456789abcdef0)) goto fail;
     if (Q9X_ArenaFree(&arena, first, a) != Q9_ERR_OK) goto fail;
     if (Q9X_ArenaFree(&arena, second, b) != Q9_ERR_OK) goto fail;
-    if (arena.free_size != sizeof(heap) || Q9X_ArenaLargestFree(&arena) != sizeof(heap)) goto fail;
+    if (arena.free_size != total) goto fail;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     __asm__ volatile("mrs %0, cntpct_el0" : "=r"(start));
     if (frequency == 0) goto fail;
@@ -144,35 +130,6 @@ void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
     q9a_puts("Q9 ARM64: BOOTSTRAP PASS\r\n");
     finish(0);
 #else
-#ifdef Q9A_BOARD_PI400
-    early_console=boot_info->early_put;
-    platform_boot_context=firmware_dtb;
-    struct q9_memory_map map;
-    if(q9_memory_parse(firmware_dtb,256*1024,&map) &&
-       q9_memory_exclude(&map,0,0x01000000) &&
-       q9_memory_exclude(&map,0xfc000000,UINT64_MAX-0xfc000000) &&
-       q9_pi_memory_reservations(&map)) {
-        /* The initial arena has no outstanding allocations. Replace it only
-         * after the complete map and every exclusion have been validated. */
-        uint64_t usable=0;
-        for(unsigned i=0;i<map.count;i++) {
-            map.range[i].start=(map.range[i].start+4095)&~UINT64_C(4095);
-            map.range[i].end &= ~UINT64_C(4095);
-            if(map.range[i].end>map.range[i].start) usable+=map.range[i].end-map.range[i].start;
-        }
-        if(usable>=sizeof(heap)) {
-            Q9X_ArenaInit(&arena);
-            for(unsigned i=0;i<map.count;i++) if(map.range[i].end>map.range[i].start &&
-                Q9X_ArenaAddRegion(&arena,(void *)(uintptr_t)map.range[i].start,
-                    map.range[i].end-map.range[i].start)!=Q9_ERR_OK) goto fail;
-#if Q9A_PI_DEBUG
-            q9a_puts("RAM: ");memory_amount(map.discovered);
-            q9a_puts(" discovered, ");memory_amount(arena.total_size);
-            q9a_puts(" usable (firmware map)\r\n");
-#endif
-        } else q9a_puts("RAM: no usable banks; 1 MiB fallback\r\n");
-    } else q9a_puts("RAM: invalid or missing firmware map; 1 MiB fallback\r\n");
-#endif
     q9a_start_runtime(&arena, start, frequency, boot_info);
 #endif
 fail:

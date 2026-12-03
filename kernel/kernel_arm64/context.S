@@ -61,7 +61,8 @@ q9a_irq_entry:
     b q9a_copy_frame
 .global q9a_enter_user
 q9a_enter_user:
-    ldr x1, =__stack_top
+    adrp x1, __stack_top
+    add x1, x1, :lo12:__stack_top
     mov sp, x1
     sub sp, sp, #272
 q9a_copy_frame:

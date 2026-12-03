@@ -23,7 +23,13 @@ esac
 kernel_script="$here/kernel.ld"
 boot_script="$here/boot/boot.ld"
 case "${Q9A_BOARD:-virt}" in
-    virt) ;;
+    virt)
+        export Q9A_BOOT_SOURCE=${Q9A_BOOT_SOURCE:-memory}
+        case "$Q9A_BOOT_SOURCE" in
+            memory) defs="$defs -DQ9A_RAW_BOOT=1" ;;
+            embedded) ;;
+            *) echo "QEMU Q9A_BOOT_SOURCE must be memory or embedded" >&2; exit 2 ;;
+        esac ;;
     pi400)
         defs="$defs -DQ9A_BOARD_PI400=1 -DQ9A_PI_RECOVERY=${Q9A_PI_RECOVERY:-0} -DQ9A_PI_DEBUG=${Q9A_PI_DEBUG:-0}"
         export Q9A_BOOT_SOURCE=${Q9A_BOOT_SOURCE:-sd}
@@ -74,8 +80,21 @@ fi
 echo "Built $out/q9arm64.elf"
 
 python3 "$here/tools_build_kernel.py" "$out"
-if [ "${Q9A_BOOT_SOURCE:-embedded}" = sd ]; then
+if [ "$Q9A_BOOT_SOURCE" != embedded ]; then
     python3 "$here/tools_build_bootfile.py" "$out"
+fi
+if [ "$Q9A_BOOT_SOURCE" = memory ]; then
+    python3 - "$out" <<'PYBOOT'
+from pathlib import Path
+import sys
+out=Path(sys.argv[1])
+(out/'bootfile.S').write_text('.section .bootfile,"a"\n.global q9boot_file, q9boot_file_end\nq9boot_file:\n.incbin "'+str(out/'q9boot')+'"\nq9boot_file_end:\n')
+PYBOOT
+    sed -e 's/__boot_stack_top < 0x40200000/__boot_stack_top < 0x40100000/' -e '/\/DISCARD\//i\
+    .bootfile 0x40800000 : { KEEP(*(.bootfile)) }' "$boot_script" > "$out/boot-memory.ld"
+    boot_script="$out/boot-memory.ld"
+    set -- "$here/boot/entry.S" "$here/boot/loader.c" "$out/bootfile.S"
+elif [ "$Q9A_BOOT_SOURCE" = sd ]; then
     # The bootstrap has no embedded modules and must leave the kernel's
     # 1..2 MiB module placement area untouched.
     sed 's/__boot_stack_top < 0x00200000/__boot_stack_top < 0x00100000/' "$boot_script" > "$out/boot-sd.ld"
@@ -93,6 +112,8 @@ done
 set -- "$out/boot_entry.o" "$out/boot_loader.o"
 if [ "${Q9A_BOOT_SOURCE:-embedded}" = embedded ]; then
     set -- "$@" "$out/boot_kernel_payload.o" "$out/boot_bootmodules.o"
+elif [ "$Q9A_BOOT_SOURCE" = memory ]; then
+    set -- "$@" "$out/boot_bootfile.o"
 else
     for source in "$here/boot/sd.c" "$here/../../driver/block/pi400/device.c" "$here/../../driver/block/pi400/sdhost.c" "$here/../../fileman/fatfm/vendor/ff.c" "$here/../../fileman/fatfm/string.c"; do
         name=$(basename "$source" .c)

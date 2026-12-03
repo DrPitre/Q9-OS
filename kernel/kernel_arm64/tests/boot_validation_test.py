@@ -13,7 +13,7 @@ from init_module import build_init
 root = Path(__file__).resolve().parents[1]
 out = root / 'build/validation-test'
 subprocess.run(['sh', str(root/'build.sh'), str(out)], check=True,
-               env={**os.environ, 'Q9A_VARIANT': 'console', 'Q9A_RESIDENT_COMMANDS': 'all'})
+               env={**os.environ, 'Q9A_BOOT_SOURCE': 'embedded', 'Q9A_VARIANT': 'console', 'Q9A_RESIDENT_COMMANDS': 'all'})
 elf = (out/'q9boot.elf').read_bytes()
 module = (out/'kernel.mod').read_bytes()
 

@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "../boot_info.h"
-#ifndef Q9A_SD_BOOT
+#if !defined(Q9A_SD_BOOT) && !defined(Q9A_RAW_BOOT)
 #include "../abi.h"
 #include "../module_format.h"
 #include "../module_bytes.h"
@@ -13,11 +13,11 @@ static unsigned char firmware_tree[256*1024] __attribute__((aligned(16)));
 extern void q9_pi_video_init(void);
 extern void q9_pi_video_put(unsigned char);
 #endif
-#ifndef Q9A_SD_BOOT
+#if !defined(Q9A_SD_BOOT) && !defined(Q9A_RAW_BOOT)
 extern const uint64_t q9boot_kernel_profile[2];
 extern const struct q9a_boot_info q9a_boot_info;
 extern const uint8_t q9boot_kernel[], q9boot_kernel_end[];
-#else
+#elif defined(Q9A_SD_BOOT)
 extern const char *q9_boot_sd(struct q9a_boot_info *,void *,size_t);
 #endif
 #define KERNEL_ADDRESS ((uint64_t)Q9A_KERNEL_ADDRESS)
@@ -35,7 +35,7 @@ static void early_put(unsigned char ch)
 }
 static void put(const char *s) { while(*s) early_put((unsigned char)*s++); }
 
-#ifndef Q9A_SD_BOOT
+#if !defined(Q9A_SD_BOOT) && !defined(Q9A_RAW_BOOT)
 static void fail(void) __attribute__((noreturn));
 static void fail(void)
 {
@@ -45,6 +45,7 @@ static void fail(void)
 #endif
 void q9boot_main(const void *firmware_dtb)
 {
+    (void)firmware_dtb;
 #ifdef Q9A_BOARD_PI400
     const unsigned char *dt=firmware_dtb;
     if((uintptr_t)dt>=0x1000 && (uintptr_t)dt<0x40000000-40 && !((uintptr_t)dt&7) &&
@@ -67,13 +68,24 @@ void q9boot_main(const void *firmware_dtb)
     put("Q9 Pi 400 boot loader\r\n");
 #endif
 #endif
-#ifdef Q9A_SD_BOOT
+#if defined(Q9A_SD_BOOT) || defined(Q9A_RAW_BOOT)
     struct q9a_boot_info handoff;
+#ifdef Q9A_SD_BOOT
     const char *error=q9_boot_sd(&handoff,(void *)Q9A_BOOT_FILE_ADDRESS,Q9A_BOOT_FILE_LIMIT);
     if(error) {
         put("Q9 boot: ");put(error);put("\r\n");
         for(;;) __asm__ volatile("wfe");
     }
+#else
+    extern const uint8_t q9boot_file[], q9boot_file_end[];
+    size_t length=(size_t)(q9boot_file_end-q9boot_file);
+    if(length<Q9A_BOOT_ENTRY_OFFSET+4 || length>Q9A_BOOT_FILE_LIMIT) {
+        put("Q9 boot: q9boot exceeds staging limits\r\n");
+        for(;;) __asm__ volatile("wfe");
+    }
+    handoff=(struct q9a_boot_info){Q9A_BOOT_FILE_MAGIC,length,
+        (const void *)Q9A_BOOT_FILE_ADDRESS,early_put};
+#endif
     const uint8_t *source=(const void *)handoff.modules;
     uint8_t *destination=(void *)(uintptr_t)KERNEL_ADDRESS;
     /* Copy the uninterpreted stream. Kernel entry clears its own BSS; the
@@ -86,7 +98,13 @@ void q9boot_main(const void *firmware_dtb)
         __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" : : : "memory");
     ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)
-        (KERNEL_ADDRESS+Q9A_BOOT_ENTRY_OFFSET))(&handoff,firmware_tree);
+        (KERNEL_ADDRESS+Q9A_BOOT_ENTRY_OFFSET))(&handoff,
+#ifdef Q9A_BOARD_PI400
+        firmware_tree
+#else
+        0
+#endif
+        );
 #else
     const uint8_t *m = q9boot_kernel;
     size_t available = (size_t)(q9boot_kernel_end - m);
@@ -125,7 +143,7 @@ void q9boot_main(const void *firmware_dtb)
 #endif
     fail();
 #endif
-#ifdef Q9A_SD_BOOT
+#if defined(Q9A_SD_BOOT) || defined(Q9A_RAW_BOOT)
     for(;;) __asm__ volatile("wfe");
 #endif
 }

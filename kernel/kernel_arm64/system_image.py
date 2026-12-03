@@ -4,9 +4,9 @@ import json
 import shutil
 import sys
 
-DISK_COMMANDS = ('version', 'uptime', 'echo', 'sleep', 'dir', 'pwd', 'dump', 'ident', 'tmode', 'del', 'load', 'link', 'unlink', 'makdir', 'deldir', 'date')
+DISK_COMMANDS = ('version', 'uptime', 'echo', 'sleep', 'dir', 'pwd', 'dump', 'ident', 'tmode', 'del', 'load', 'link', 'unlink', 'makdir', 'deldir', 'date', 'mfree', 'mdir', 'procs', 'fault', 'reboot', 'halt', 'probe', 'spin')
 
-PI_DISK_COMMANDS = DISK_COMMANDS + ('mfree', 'mdir', 'procs', 'fault', 'reboot', 'halt', 'probe', 'spin', 'update', 'usbstat', 'sdinfo', 'usbinstall')
+PI_DISK_COMMANDS = DISK_COMMANDS + ('update', 'usbstat', 'sdinfo', 'usbinstall')
 
 
 def stage(build, names=DISK_COMMANDS):
@@ -29,6 +29,9 @@ def install(build, share):
         shutil.copyfile(image / 'DD/CMDS' / name, destination / name)
         (destination / name).chmod(0o755)
     shutil.copyfile(image / 'DD/init.mod', Path(share) / 'DD/init.mod')
+    bootfile = Path(build) / 'q9boot'
+    if bootfile.is_file():
+        shutil.copyfile(bootfile, Path(share) / 'DD/q9boot')
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 /* Q9 ARM64 cold start, UART and allocator bring-up; then enter the process runtime. */
 #include <stdint.h>
 #include "boot_info.h"
-#ifdef Q9A_BOARD_PI400
+#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
 #include "boot_modules.h"
 #include "q9x86_string.h"
 #endif
@@ -69,7 +69,7 @@ static void memory_amount(uint64_t bytes)
 extern void q9a_enable_identity_mmu(void *, size_t);
 extern void q9a_start_runtime(Q9X_Arena *, uint64_t, uint64_t, const struct q9a_boot_info *);
 
-#ifdef Q9A_BOARD_PI400
+#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
 static int boot_read(void *context,void *out,size_t size)
 {
     const uint8_t **source=context;
@@ -78,15 +78,15 @@ static int boot_read(void *context,void *out,size_t size)
 static const struct q9a_boot_info *prepare_boot(const struct q9a_boot_info *input)
 {
     uintptr_t p=(uintptr_t)input;
-    if(p<Q9A_BOOT_ADDRESS || p>0x200000-sizeof(*input)) return 0;
+    if(p<Q9A_BOOT_ADDRESS || p>Q9A_KERNEL_ADDRESS-sizeof(*input)) return 0;
     if(input->magic!=Q9A_BOOT_FILE_MAGIC) return input;
     if((uintptr_t)input->modules!=Q9A_BOOT_FILE_ADDRESS ||
        input->count>Q9A_BOOT_FILE_LIMIT || input->count<Q9A_BOOT_ENTRY_OFFSET+4) return 0;
-    struct q9a_boot_info *output=(void *)0x100000;
-    struct q9a_boot_module *modules=(void *)0x100040;
+    struct q9a_boot_info *output=(void *)Q9A_BOOT_POOL_ADDRESS;
+    struct q9a_boot_module *modules=(void *)(Q9A_BOOT_POOL_ADDRESS+0x40);
     const uint8_t *source=(const void *)input->modules,*kernel;
     size_t size;
-    if(q9_boot_bundle(boot_read,&source,input->count,(void *)0x101000,0xff000,
+    if(q9_boot_bundle(boot_read,&source,input->count,(void *)(Q9A_BOOT_POOL_ADDRESS+0x1000),0xff000,
                       modules,output,&kernel,&size)) return 0;
     extern const uint8_t q9a_kernel_module[],__bss_start[];
     /* The raw stream must begin with this exact kernel image. All format,
@@ -105,9 +105,9 @@ void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
 #ifdef Q9A_BOARD_PI400
     for(size_t i=0;i<(size_t)(__data_end-__data_start);i++) __data_start[i]=__data_load[i];
 #endif
-#ifdef Q9A_BOARD_PI400
+#if defined(Q9A_BOARD_PI400) || defined(Q9A_RAW_BOOT)
     /* Diagnostics use the bootstrap console until native drivers start. */
-    if((uintptr_t)boot_info>=Q9A_BOOT_ADDRESS && (uintptr_t)boot_info<=0x200000-sizeof(*boot_info))
+    if((uintptr_t)boot_info>=Q9A_BOOT_ADDRESS && (uintptr_t)boot_info<=Q9A_KERNEL_ADDRESS-sizeof(*boot_info))
         early_console=boot_info->early_put;
     boot_info=prepare_boot(boot_info);
     if(!boot_info) {
@@ -115,7 +115,7 @@ void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
         goto fail;
     }
 #endif
-#ifndef Q9A_BOARD_PI400
+#if !defined(Q9A_BOARD_PI400) && !defined(Q9A_RAW_BOOT)
     if(boot_info) early_console=boot_info->early_put;
 #endif
     static Q9X_Arena arena;

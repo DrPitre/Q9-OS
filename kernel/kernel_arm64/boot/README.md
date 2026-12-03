@@ -1,5 +1,9 @@
 # Pi 400 SD boot
 
+QEMU also uses the raw `q9boot` stream by default. Its ELF wrapper supplies
+the stream in memory rather than reading SD; see the parent README. The
+module parsing and validation below are shared by both platforms.
+
 The native Pi build now produces a small `q9pi400.img` bootstrap and a separate
 `q9boot` file. Firmware loads the bootstrap at `0x80000`. The bootstrap reads
 `/q9boot` from primary MBR partition 1 (FAT32), copies the uninterpreted bytes

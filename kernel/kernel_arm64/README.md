@@ -25,12 +25,25 @@ The sibling Q9-Tools checkout supplies the canonical system-command sources
 and `ports/arm64` runtime; override its location with `Q9_TOOLS_ROOT`.
 
 The kernel is packaged as `build/kernel.mod`; `build/q9arm64.elf` retains its
-symbols. The boot loader and resident modules are bundled as `build/q9boot.elf`.
+symbols. `build/q9boot` is a raw stream of complete Q9 modules: kernel first, then
+startup modules, using the same format as Pi SD boot. QEMU's `build/q9boot.elf`
+contains the small bootstrap and that stream in a separate load segment at
+`0x40800000`. The bootstrap copies the raw stream to `0x40200000` and enters
+the kernel at offset `0x800`; the kernel validates the stream and places startup
+modules on pages in `0x40100000..0x40200000`. The bootstrap does not interpret
+module headers. Rebuild the ELF after changing `q9boot`.
+
+This is the default `Q9A_BOOT_SOURCE=memory` path. Set
+`Q9A_BOOT_SOURCE=embedded` to exercise the previous embedded-module loader.
+The Pi default remains `Q9A_BOOT_SOURCE=sd`, reading the stream from FAT32.
 Individual commands are available as `build/modules/*.mod`, with corresponding
 ELF files for debugging. Q9 executes the modules, not their ELF intermediates.
 The build stages a filesystem at `build/rootfs/DD/CMDS`. Normal `run.sh`
 starts DriveWire and installs these commands into `build/rfm-share/DD/CMDS`.
-A standalone QEMU boot without that filesystem has only the resident tools.
+All 24 utility commands live in `CMDS`, outside `q9boot`. The bootfile retains
+the kernel, startup configuration, drivers, file managers, `sysgo`, and `q9sh`.
+A standalone QEMU boot without DriveWire can start the shell but cannot load
+the disk commands.
 
 ## Shell
 
@@ -143,7 +156,7 @@ sh kernel/kernel_arm64/run_rfm.sh
 The launcher starts the release Swift DriveWire server, supplies a dedicated
 virtio-console connection, and stops its owned server when QEMU exits. Default
 host files live under `build/rfm-share/DD`. The launcher creates `DD/CMDS`
-and refreshes the fifteen managed command files plus `DD/init.mod`, preserving
+and refreshes the managed command files plus `DD/init.mod`, preserving
 unrelated files. Pass a share directory as the first argument, or override `Q9A_DRIVEWIRE_SERVER` and
 `Q9A_DRIVEWIRE_PORT`. Rebuild the sibling server with `swift build -c release`
 from `DriveWire/swift` when updating guest protocol support.

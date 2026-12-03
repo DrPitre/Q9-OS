@@ -3,6 +3,9 @@
 .global _start
 .type _start, %function
 _start:
+#ifdef Q9A_BOARD_PI400
+    mov x19, x1
+#endif
     msr daifset, #15
     /* QEMU may enter the kernel at EL2; use EL1h for kernel C code. */
     mrs x1, CurrentEL
@@ -33,6 +36,9 @@ _start:
     ldr x1, =q9a_vectors
     msr vbar_el1, x1
     isb
+#ifdef Q9A_BOARD_PI400
+    mov x1, x19
+#endif
     bl q9a_main
 4:
     wfe

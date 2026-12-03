@@ -3,19 +3,28 @@
 #include <stddef.h>
 #include "../boot_info.h"
 #include "../abi.h"
+#include "../platform.h"
 #include "../module_format.h"
 #include "../module_bytes.h"
+#ifdef Q9A_BOARD_PI400
+static unsigned char firmware_tree[256*1024] __attribute__((aligned(16)));
+extern void q9_pi_video_init(void);
+extern void q9_pi_video_put(unsigned char);
+#endif
 extern const uint64_t q9boot_kernel_profile[2];
 extern const struct q9a_boot_info q9a_boot_info;
 extern const uint8_t q9boot_kernel[], q9boot_kernel_end[];
-#define KERNEL_ADDRESS UINT64_C(0x40200000)
-#define RAM_END UINT64_C(0x48000000)
+#define KERNEL_ADDRESS ((uint64_t)Q9A_KERNEL_ADDRESS)
+#define RAM_END ((uint64_t)Q9A_RAM_END)
 
 static void put(const char *s)
 {
-    volatile uint32_t *data = (void *)(uintptr_t)0x09000000;
-    volatile uint32_t *flags = (void *)(uintptr_t)0x09000018;
+    volatile uint32_t *data = (void *)(uintptr_t)Q9A_UART_BASE;
+    volatile uint32_t *flags = (void *)(uintptr_t)(Q9A_UART_BASE+0x18);
     while (*s) {
+#ifdef Q9A_BOARD_PI400
+        q9_pi_video_put((unsigned char)*s);
+#endif
         while (*flags & (1U << 5)) { }
         *data = (uint8_t)*s++;
     }
@@ -27,8 +36,30 @@ static void fail(void)
     put("Q9 boot: invalid kernel system module\r\n");
     for (;;) __asm__ volatile("wfe");
 }
-void q9boot_main(void)
+void q9boot_main(const void *firmware_dtb)
 {
+#ifdef Q9A_BOARD_PI400
+    const unsigned char *dt=firmware_dtb;
+    if((uintptr_t)dt>=0x1000 && (uintptr_t)dt<0x40000000-40 && !((uintptr_t)dt&7) &&
+       dt[0]==0xd0 && dt[1]==0x0d && dt[2]==0xfe && dt[3]==0xed) {
+        unsigned size=(unsigned)dt[4]<<24|(unsigned)dt[5]<<16|(unsigned)dt[6]<<8|dt[7];
+        if(size>=40 && size<=sizeof(firmware_tree) && size<=0x40000000-(uintptr_t)dt)
+            for(unsigned i=0;i<size;i++) firmware_tree[i]=dt[i];
+    }
+#if Q9A_PI_RECOVERY
+    /* If USB/kernel initialization fails, reset into normal Linux after 15 s. */
+    *(volatile uint32_t *)(uintptr_t)0xfe100024=0x5a000000|(15U*65536);
+    *(volatile uint32_t *)(uintptr_t)0xfe10001c=0x5a000020;
+#else
+    *(volatile uint32_t *)(uintptr_t)0xfe10001c=0x5a000000|
+        (*(volatile uint32_t *)(uintptr_t)0xfe10001c&0x00ffffcf);
+    *(volatile uint32_t *)(uintptr_t)0xfe100024=0x5a000000;
+#endif
+    q9_pi_video_init();
+#if Q9A_PI_DEBUG
+    put("Q9 Pi 400 boot loader\r\n");
+#endif
+#endif
     const uint8_t *m = q9boot_kernel;
     size_t available = (size_t)(q9boot_kernel_end - m);
     if (!q9a_module_integrity(m, available) || q9boot_kernel_profile[0] != Q9A_ABI_REV) fail();
@@ -54,6 +85,13 @@ void q9boot_main(void)
     for (uintptr_t p = address; p < address + size; p += line_size)
         __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" : : : "memory");
+#ifdef Q9A_BOARD_PI400
+    struct q9a_boot_info handoff=q9a_boot_info;
+    handoff.early_put=q9_pi_video_put;
+    ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)(address + entry))(&handoff,firmware_tree);
+#else
+    (void)firmware_dtb;
     ((void (*)(const struct q9a_boot_info *))(uintptr_t)(address + entry))(&q9a_boot_info);
+#endif
     fail();
 }

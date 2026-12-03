@@ -38,6 +38,10 @@ int q9a_program(const char *args, const struct q9a_fork_params *startup)
     (void)args; number((uint64_t)call(Q9A_TICKS, 0, 0).value / 100); put(" seconds\r\n");
 #elif Q9A_COMMAND == 9
     (void)args; __asm__ volatile(".inst 0x00000000");
+#elif Q9A_COMMAND == 34
+    (void)args; return call(Q9A_POWER, 3, 0).value ? 1 : 0;
+#elif Q9A_COMMAND == 33
+    (void)args; return call(Q9A_POWER, 2, 0).value ? 1 : 0;
 #elif Q9A_COMMAND == 10
     (void)args; (void)call(Q9A_POWER, 1, 0);
 #elif Q9A_COMMAND == 11

@@ -1,5 +1,10 @@
 /* ARM64 execution layer: EL0 processes, timer-preemptive scheduling and Q9 modules. */
 #include "abi.h"
+#include "platform.h"
+#ifdef Q9A_BOARD_PI400
+extern void q9_pi_driver_state(void *);
+#include "pi400/native/platform.h"
+#endif
 #include "boot_info.h"
 #include "system.h"
 #include "sleep.h"
@@ -10,6 +15,7 @@
 #include "module_format.h"
 #include "module_native.h"
 #include "process_data.h"
+#include "drivers/profile.h"
 #include "q9x86_arena.h"
 #include "q9x86_moddir.h"
 #include "q9x86_errno.h"
@@ -42,7 +48,7 @@ static int wall_running;
 static unsigned char remote_state[Q9A_RFM_STATE_SIZE] __attribute__((aligned(16)));
 static const char *startup[4];
 static Q9X_InitConfig init_config;
-static unsigned char driver_state[32] __attribute__((aligned(16)));
+static unsigned char driver_state[64] __attribute__((aligned(16)));
 static struct q9a_io_ops io;
 static unsigned char io_state[Q9A_IO_STATE_SIZE] __attribute__((aligned(16)));
 static unsigned char scf_state[Q9A_SCF_STATE_SIZE] __attribute__((aligned(16)));

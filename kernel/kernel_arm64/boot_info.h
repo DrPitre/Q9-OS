@@ -7,5 +7,6 @@ struct q9a_boot_module { const uint8_t *start, *end; uint64_t abi; };
 struct q9a_boot_info {
     uint64_t magic, count;
     const struct q9a_boot_module *modules;
+    void (*early_put)(unsigned char);
 };
 #endif

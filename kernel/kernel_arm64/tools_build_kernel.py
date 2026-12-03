@@ -2,6 +2,7 @@
 """Package the linked kernel as a Q9 system module, preserving ELF for debugging."""
 from pathlib import Path
 import shutil
+import os
 import struct
 import subprocess
 import sys
@@ -18,7 +19,7 @@ if not objcopy:
     raise SystemExit('kernel packaging needs llvm-objcopy')
 subprocess.run([objcopy, '-O', 'binary', str(elf), str(out/'kernel.mod')], check=True)
 image = bytearray((out/'kernel.mod').read_bytes())
-assert base == 0x40200000 and len(image) >= 0x58
+assert base == (0x200000 if os.environ.get('Q9A_BOARD')=='pi400' else 0x40200000) and len(image) >= 0x58
 assert base + len(image) == symbols['__bss_start'], 'file/BSS boundary must match the module header'
 image[:0x58] = bytes(0x58)
 struct.pack_into('<HHI', image, 0, MODULE_SYNC, FORMAT_REVISION, len(image))

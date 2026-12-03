@@ -34,8 +34,49 @@ static void unlink_io_module(void *context, const struct q9a_module_view *view)
         Q9X_ModDirUnlink(&directory, &modules[i]); return;
     }
 }
+#ifdef Q9A_BOARD_PI400
+#include "drivers/low_memory.h"
+static struct {
+    void *allocation;
+    size_t size;
+    const uint8_t *module;
+} native_driver_storage[Q9_PI_DRIVER_COUNT];
+static void start_native_drivers(void)
+{
+    static const char *const names[]={"vidpi","usbhost","usbdev"};
+    for(unsigned i=0;i<Q9_PI_DRIVER_COUNT;i++) {
+        Q9X_ModDirEntry *m=require_io_module(names[i],Q9X_MT_DRIVER);
+        if(!q9a_driver_profile(m->module,&m->info)) q9a_kernel_fault();
+        size_t size=(size_t)m->info.data_size+4095;
+        void *allocation=0;
+        if(i==Q9_PI_USB_HOST) {
+            if(q9a_allocate_below(arena,&size,&allocation,UINT64_C(0x40000000))==Q9_ERR_OK)
+                memset(allocation,0,size);
+        } else allocation=system_allocate(size);
+        uintptr_t base=((uintptr_t)allocation+4095)&~(uintptr_t)4095;
+        if(!allocation || (i==Q9_PI_USB_HOST && base+m->info.data_size>UINT64_C(0x40000000)) ||
+           !q9a_data_initialize(m->module,&m->info,(void *)base,m->info.data_size,(uintptr_t)m->module,base)) {
+            if(allocation) system_release(allocation,size);
+            q9a_puts("Q9 ARM64: cannot allocate driver state: ");q9a_puts(names[i]);q9a_puts("\r\n");q9a_kernel_fault();
+        }
+        native_driver_storage[i].allocation=allocation;
+        native_driver_storage[i].size=size;
+        native_driver_storage[i].module=m->module;
+        struct q9a_driver_instance *d=q9_pi_driver_slot(i);
+        *d=(struct q9a_driver_instance){(void *)base,(q9a_driver_entry)(uintptr_t)(m->module+m->info.exec_offset)};
+        /* Linked for the device lifetime: callbacks and DMA outlive startup.
+         * No hot-unload is exposed until each device has quiesced. */
+        if(q9_pi_driver_start(i)) {
+            q9a_puts("Q9 ARM64: native driver failed: ");q9a_puts(names[i]);q9a_puts("\r\n");q9a_kernel_fault();
+        }
+    }
+}
+#endif
 static void start_ioman(void)
 {
+#ifdef Q9A_BOARD_PI400
+    q9_pi_driver_state(driver_state);
+#endif
     struct q9a_io_dependencies deps = {.switch_fiber=q9a_switch_fiber,.counter=counter,.allocate=system_allocate, .release=system_release, .link_module = link_io_module,
         .unlink_module = unlink_io_module, .driver_state = driver_state, .driver_size = sizeof(driver_state),
         .console_state = scf_state, .remote_state = remote_state, .remote_size = sizeof(remote_state),

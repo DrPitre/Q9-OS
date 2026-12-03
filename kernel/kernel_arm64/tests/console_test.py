@@ -141,10 +141,10 @@ try:
     command(b'help\r', b'shell: command & | wait | kill pid | exit')
     command(b'version\r\n', b'Q9 ARM64 0.2')
     baseline = command(b'  mem  \r', b'Current total free RAM:')
-    assert b'K-bytes' in baseline and b'Total RAM at startup:' not in baseline
+    assert b' KB' in baseline and b'Total RAM at startup:' not in baseline
     baseline = command(b'mfree -e\r', b'Free memory map:')
     initial_free = sum(size for _, size in memory_map(baseline))
-    assert b'1024.00 K-bytes' in baseline and b'0.02 K-bytes' in baseline
+    assert b'1.00 MB' in baseline and b'16 B' in baseline
     names = command(b'mdir\r', b'Module Directory')
     assert b'Addr ' not in names and all(name in names for name in [b'kernel', b'tkvirt', b'q9sh', b'term'])
     directory = command(b'mdir -e\r', b'Module name')

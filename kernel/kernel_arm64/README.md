@@ -473,3 +473,87 @@ init and console/disk descriptor differences from an OS-9/ARMv7 V6.2 image,
 including the pre-I/O pointer alignment finding and the ARM32/LP64 distinction.
 It separates verified bytes from inferred field meanings and proposes the next
 compatibility work. Proprietary reference images remain outside this repository.
+
+### Native Pi 400 RAM updates
+
+The native build includes a resident `update` command and packages
+`q9pi400.q9u` alongside `q9pi400.img`. Install the receiver once using the
+normal Linux tryboot procedure. For subsequent development updates, run
+`update` at the Q9 prompt, then on the Mac:
+
+```sh
+python3 kernel/kernel_arm64/pi400/native/update_tool.py send \
+  kernel/kernel_arm64/build/modular/q9pi400.q9u
+```
+
+The sender selects only the Q9 USB CDC VID/PID (`cafe:4009`). An explicit
+`--port /dev/cu.usbmodem...` may be used for a verified Q9 device. No third-party
+Python packages are required. The receiver waits 60 seconds; Escape cancels.
+A stalled transfer times out after 10 seconds per 4 KiB block. Transfers are
+acknowledged, and the receiver requires a final `BOOT` message after validation.
+An invalid header, checksum, target, size, entry instruction, or incomplete
+transfer leaves the current image running. CRC32 detects transfer corruption;
+it is not image authentication. Only transfer trusted builds.
+
+The format is a 32-byte little-endian header (`<8s6I`): magic `Q9PIUPD1`,
+version 1, board 400, image size, CRC32, load address `0x80000`, entry address
+`0x80000`, followed by the raw standalone image (maximum 1 MiB).
+The receiver checks the firmware memory map before using reserved staging RAM
+at `0x800000`, a preserved device tree at `0xe00000`, and a position-independent
+handoff stub at `0xf00000`. All lie in the low 16 MiB already excluded from the
+allocator. Before overwriting boot RAM, it halts xHCI DMA, disconnects USB CDC,
+disables timer interrupts, and enters the new loader at EL1 with the device tree
+in x0. This currently requires the native MMU/data-cache-off profile.
+
+RAM updates do not change the SD card. A power cycle returns to the normal SD
+boot configuration. USB enumeration and complete warm-device reinitialization
+still require testing on the physical Pi; the handoff itself is covered by
+`tests/usb/update_jump_test.py` on QEMU's Pi 4 model. Format and sender tests are
+in `tests/usb/update_format_test.c` and `tests/usb/update_tool_test.py`.
+
+Native startup is quiet by default. Build with `Q9A_PI_DEBUG=1` to include
+PCIe/USB register diagnostics, enumeration status, framebuffer mode, and the
+firmware RAM summary. Initialization failures remain visible in normal builds.
+
+
+### Pi hardware driver modules
+
+The native kernel no longer links the display renderer, USB host controller,
+keyboard HID stack, or TinyUSB device stack. Three boot-resident OS-9 driver
+modules provide that hardware support:
+
+| Module | Source | Responsibility |
+| --- | --- | --- |
+| `vidpi` | `driver/video/pi400` | HDMI framebuffer, circular scrolling, visible underline cursor |
+| `usbhost` | `driver/usb/pi400`, `driver/usb/host`, `driver/usb/xhci` | PCIe/VL805, USB bus enumeration, HID keyboard input |
+| `usbdev` | `driver/usb/pi400/device.c`, pinned TinyUSB | USB CDC connection to the Mac, including update transport |
+| `scusb` | `pi400/native/scusb.c` | SCF console combining display, keyboard and serial driver instances |
+
+The loader retains its early framebuffer console for boot failures. The kernel
+keeps memory discovery, firmware mailbox access, reboot/update policy and small
+driver-instance adapters. Hardware code resides in separately sealed `.mod`
+files and appears in the module directory.
+
+`drivers/native.h` defines the versioned EL1 driver ABI. Each hardware driver has
+immutable shared code and private, page-aligned data initialized from validated
+OS-9 idata/idref tables. The entry gate in `drivers/entry.S` installs the instance
+in x28 and restores the caller's x28 on return; nested cross-driver calls use the
+same gate. Drivers receive explicit firmware and diagnostic services rather than
+referencing kernel symbols. `usbhost` private storage, including its DMA pool,
+must fit the supported first-GiB DMA window. The display verifies its framebuffer
+lies within firmware's GPU reservation before using it.
+
+The kernel validates and links each module before attachment. Instances and
+module references are retained for the device lifetime; live hot-unload is not
+exposed. General user `load` still cannot introduce privileged driver code.
+The ARM64 instance test (`tests/drivers/instance_test.py`) checks relocation,
+isolated state, nested calls, context preservation and immutable code. The
+framebuffer test covers cursor positioning/restoration and scrolling fallback.
+
+
+The native driver build uses `-fno-strict-aliasing`, as required by TinyUSB's
+OSAL event queue. Its event copies use `intptr_t` aliases; compiling without that
+flag can cause a correctly received SET_ADDRESS request to be processed as zero
+at `-O2`. `tests/usb/device_queue_test.c` covers that failure with the actual
+TinyUSB queue implementation (compile with the native TinyUSB includes and the
+same aliasing flag).

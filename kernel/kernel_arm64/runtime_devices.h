@@ -34,66 +34,44 @@ static void unlink_io_module(void *context, const struct q9a_module_view *view)
         Q9X_ModDirUnlink(&directory, &modules[i]); return;
     }
 }
-#ifdef Q9A_BOARD_PI400
 #include "drivers/low_memory.h"
-static struct {
-    void *allocation;
-    size_t size;
-    const uint8_t *module;
-} native_driver_storage[Q9_PI_DRIVER_COUNT];
-static void start_native_drivers(void)
+static int instantiate_io_module(void *context,const struct q9a_module_view *view,
+                                 uint64_t ceiling,struct q9a_native_allocation *out)
 {
-    static const char *const names[]={"vidpi","usbhost","usbdev","sdpi","fatfm"};
-    for(unsigned i=0;i<Q9_PI_DRIVER_COUNT;i++) {
-        Q9X_ModDirEntry *m=require_io_module(names[i],i==Q9_PI_FATFM?Q9X_MT_FILEMAN:Q9X_MT_DRIVER);
-        if(!q9a_driver_profile(m->module,&m->info)) q9a_kernel_fault();
-        size_t size=(size_t)m->info.data_size+4095;
-        void *allocation=0;
-        if(i==Q9_PI_USB_HOST) {
-            if(q9a_allocate_below(arena,&size,&allocation,UINT64_C(0x40000000))==Q9_ERR_OK)
-                memset(allocation,0,size);
-        } else allocation=system_allocate(size);
-        uintptr_t base=((uintptr_t)allocation+4095)&~(uintptr_t)4095;
-        if(!allocation || (i==Q9_PI_USB_HOST && base+m->info.data_size>UINT64_C(0x40000000)) ||
-           !q9a_data_initialize(m->module,&m->info,(void *)base,m->info.data_size,(uintptr_t)m->module,base)) {
-            if(allocation) system_release(allocation,size);
-            q9a_puts("Q9 ARM64: cannot allocate driver state: ");q9a_puts(names[i]);q9a_puts("\r\n");q9a_kernel_fault();
-        }
-        native_driver_storage[i].allocation=allocation;
-        native_driver_storage[i].size=size;
-        native_driver_storage[i].module=m->module;
-        struct q9a_driver_instance *d=q9_pi_driver_slot(i);
-        *d=(struct q9a_driver_instance){(void *)base,(q9a_driver_entry)(uintptr_t)(m->module+m->info.exec_offset)};
-        /* Linked for the device lifetime: callbacks and DMA outlive startup.
-         * No hot-unload is exposed until each device has quiesced. */
-        /* IOMan configures the file manager when its descriptor is attached. */
-        if(i!=Q9_PI_FATFM && q9_pi_driver_start(i)) {
-            q9a_puts("Q9 ARM64: native driver failed: ");q9a_puts(names[i]);q9a_puts("\r\n");q9a_kernel_fault();
-        }
+    (void)context;
+    Q9X_ModDirEntry *m=0;
+    for(unsigned i=0;i<directory.capacity;i++) if(modules[i].module==view->image) { m=&modules[i];break; }
+    if(!m || !q9a_driver_profile(m->module,&m->info)) return -205;
+    size_t size=(size_t)m->info.data_size+4095;void *allocation=0;
+    uint32_t error=q9a_allocate_below(arena,&size,&allocation,ceiling?ceiling:UINTPTR_MAX);
+    if(error) return -(int)error;
+    memset(allocation,0,size);
+    uintptr_t base=((uintptr_t)allocation+4095)&~(uintptr_t)4095;
+    if(!q9a_data_initialize(m->module,&m->info,(void *)base,m->info.data_size,(uintptr_t)m->module,base)) {
+        system_release(allocation,size);return -205;
     }
+    *out=(struct q9a_native_allocation){{(void *)base,(q9a_driver_entry)(uintptr_t)(m->module+m->info.exec_offset)},allocation,size};
+    return 0;
 }
-#endif
 static void start_ioman(void)
 {
-#ifdef Q9A_BOARD_PI400
-    q9_pi_driver_state(driver_state);
-#endif
     struct q9a_io_dependencies deps = {.switch_fiber=q9a_switch_fiber,.counter=counter,.allocate=system_allocate, .release=system_release, .link_module = link_io_module,
-        .unlink_module = unlink_io_module, .driver_state = driver_state, .driver_size = sizeof(driver_state),
-        .console_state = scf_state, .remote_state = remote_state, .remote_size = sizeof(remote_state),
-        .transport_state = transport_state, .transport_size = sizeof(transport_state), .path_limit = init_config.paths};
+        .unlink_module=unlink_io_module,.instantiate=instantiate_io_module,.path_limit=init_config.paths,
+        .services={Q9A_DRIVER_ABI,0,q9a_early_putchar},.boot_context=q9a_boot_context(),.system_device=init_config.system_device};
 #ifdef Q9A_BOARD_PI400
-    deps.block=*q9_pi_driver_slot(Q9_PI_SD);
-    deps.local_fileman=*q9_pi_driver_slot(Q9_PI_FATFM);
+    extern int q9_pi_mailbox(volatile uint32_t *);
+    deps.services.mailbox=q9_pi_mailbox;
 #endif
     Q9X_ModDirEntry *m = require_io_module(init_config.ioman, Q9X_MT_SYSTEM);
     q9a_io_init init = (q9a_io_init)(uintptr_t)(m->module + m->info.exec_offset);
     if (init(io_state, sizeof(io_state), &deps, &io) || io.abi != Q9A_IO_ABI ||
         !ticker_function((uintptr_t)io.fork, m) || !ticker_function((uintptr_t)io.exit, m) ||
         !ticker_function((uintptr_t)io.cancel, m) || !ticker_function((uintptr_t)io.dispatch, m) || !ticker_function((uintptr_t)io.poll,m) ||
-        !ticker_function((uintptr_t)io.ready,m) || !ticker_function((uintptr_t)io.interrupt,m) || !ticker_function((uintptr_t)io.abandon,m)) {
+        !ticker_function((uintptr_t)io.ready,m) || !ticker_function((uintptr_t)io.interrupt,m) || !ticker_function((uintptr_t)io.abandon,m) ||
+        !ticker_function((uintptr_t)io.diagnostic,m) || !ticker_function((uintptr_t)io.control,m)) {
         q9a_puts("Q9 ARM64: invalid console descriptor or attachment\r\n"); q9a_kernel_fault();
     }
+    q9a_set_console(io.diagnostic,io_state);
 }
 
 static void start_ticker(void)

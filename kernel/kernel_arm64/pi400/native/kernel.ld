@@ -4,6 +4,7 @@ SECTIONS
     . = 0x00200000;
     .module_header : { KEEP(*(.module_header)) }
     .text : { KEEP(*(.text.boot)) *(.text .text.*) }
+    ASSERT(_start == 0x00200800, "fixed raw-boot entry moved")
     .rodata : ALIGN(16) { *(.rodata .rodata.*) }
     __data_load = ALIGN(., 16);
     /* Initialized mutable state runs after BSS. Its load image remains immutable. */

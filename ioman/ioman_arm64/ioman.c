@@ -40,6 +40,10 @@ struct state {
     unsigned int device_mode, attached, remote_attached, remote_mode;
     char remote_name[33];
     struct q9a_rfm_ops remote;
+    struct q9a_char_ops chars;
+    struct q9a_driver_instance block,local_fileman;
+    struct {struct q9a_module_view module;struct q9a_native_allocation storage;unsigned failed,type;} native[8];
+    unsigned native_count;
 };
 _Static_assert(sizeof(struct state) <= Q9A_IO_STATE_SIZE, "IOMan state capacity");
 static Q9IOMAN_Status status(struct state *s, int n)
@@ -47,6 +51,8 @@ static Q9IOMAN_Status status(struct state *s, int n)
     if (n >= 0) return Q9IOMAN_OK;
     s->error = n; return Q9IOMAN_E_INVALID_ARGUMENT;
 }
+static int attach_device(struct state *,const char *);
+#include "native_devices.h"
 #include "console_paths.h"
 
 #include "remote_jobs.h"
@@ -65,6 +71,6 @@ int q9a_ioman_start(void *ctx, size_t size, const struct q9a_io_dependencies *de
     s->term_backend.open = term_open; s->term_backend.operate = term_operate; s->term_backend.close = term_close;
     s->remote_backend.open = remote_open; s->remote_backend.operate = remote_operate; s->remote_backend.close = remote_close;
     if (deps->path_limit<3 || deps->path_limit>PATHS || q9ioman_init(&s->manager, s->paths, (uint16_t)deps->path_limit)) return -1;
-    ops->abi = Q9A_IO_ABI; ops->fork = fork_process; ops->exit = exit_process; ops->cancel = cancel_reads; ops->dispatch = dispatch;ops->ready=remote_ready;ops->poll=remote_poll;ops->interrupt=remote_interrupt;ops->abandon=abandon_path;
+    ops->abi = Q9A_IO_ABI; ops->fork = fork_process; ops->exit = exit_process; ops->cancel = cancel_reads; ops->dispatch = dispatch;ops->ready=remote_ready;ops->poll=remote_poll;ops->interrupt=remote_interrupt;ops->abandon=abandon_path;ops->diagnostic=diagnostic;ops->control=control;
     return 0;
 }

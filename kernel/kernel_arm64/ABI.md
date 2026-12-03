@@ -1149,3 +1149,24 @@ appends when the tail's age is at least the incoming age. Under the default
 zero minimum/maximum policy, saturating aging preserves this ordering, so
 make_ready omits a redundant reorder pass. Configured minimum/capped policies
 keep it. Scheduler behavior and program interfaces are unchanged.
+
+
+### Q9 SS_RENAME extension (0x5139)
+
+`I$SetStt` takes an open directory path in x0, SS_RENAME in x1, a pointer to
+`struct q9a_rename` in x2 and its exact 128-byte size in x3. The structure holds
+two NUL-terminated 64-byte leaf names. IOMan copies this input into the owned
+file-manager job. fatfm renames a closed regular file within that directory,
+refusing overwrite, open source files, directory sources and path traversal.
+Success returns zero; unsupported managers return their unsupported-status error.
+
+### Descriptor-owned Pi console dependencies (native I/O ABI 16)
+
+IOMan opens the device descriptor and attaches its named manager and driver.
+The character driver receives the resident descriptor view and generic module
+acquisition and quiescence services. IOMan does not interpret the Pi console's
+input, output, mirror or control bindings. `scpicns` reads those extensions,
+acquires and starts the auxiliary modules, owns their instances, and provides
+byte I/O and control callbacks. It also selects which instances remain active
+until a RAM-update handoff. Rebuild the kernel, IOMan, SCF and character drivers
+together for this ABI change.

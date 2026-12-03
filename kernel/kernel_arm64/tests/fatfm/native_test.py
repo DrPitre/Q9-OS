@@ -50,4 +50,4 @@ _start:
     subprocess.run(['ld.lld','-m','aarch64elf','-T',str(ld),'-o',str(out/'test.elf'),*objs],check=True)
     subprocess.run(['qemu-system-aarch64','-M','virt','-cpu','cortex-a72','-m','128M','-display','none','-serial','null','-monitor','none',
         '-semihosting-config','enable=on,target=native','-kernel',str(out/'test.elf')],check=True,timeout=30)
-print('Native FAT32 module: IOMan mount/create/read/write/seek/metadata/dup/chdir/delete and x28 preservation passed')
+print('Native FAT32 module: IOMan mount/create/read/write/seek/metadata/dup/chdir/rename/delete and x28 preservation passed')

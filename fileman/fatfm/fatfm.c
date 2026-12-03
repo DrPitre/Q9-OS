@@ -183,6 +183,29 @@ static int open_path(unsigned id,const char *name,unsigned mode,uint32_t permiss
     }
     return 0;
 }
+/* Only leaf names: the open directory determines the device and parent. */
+static int rename_leaf(const char *parent,const char *leaf,char out[256])
+{
+    size_t n=strlen(parent),i=0;
+    if(!leaf[0] || leaf[0]=='.') return -215;
+    while(i<64 && leaf[i]) {
+        unsigned char c=(unsigned char)leaf[i++];
+        if(!((c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c=='_' || c=='-' || c=='.')) return -215;
+    }
+    if(i==64 || n+i+2>256) return -215;
+    memcpy(out,parent,n);if(n>1) out[n++]='/';memcpy(out+n,leaf,i+1);return 0;
+}
+static int rename_file(struct path *p,const struct q9a_rename *r)
+{
+    char old[256],next[256];FILINFO info;
+    if(!(p->mode&Q9A_MODE_DIR)) return -203;
+    int n=rename_leaf(p->name,r->old_name,old);if(n) return n;
+    n=rename_leaf(p->name,r->new_name,next);if(n) return n;
+    FRESULT f=f_stat(old,&info);if(f) return error(f);
+    if(info.fattrib&AM_DIR) return -203;
+    /* FatFs refuses overwrite and refuses renaming an open file. */
+    return error(f_rename(old,next));
+}
 static int close_path(unsigned id)
 {
     if(id>=32 || !paths[id].used) return -201;
@@ -301,6 +324,10 @@ static int run(struct q9a_rfm_job *j)
     }
     case Q9R_SETSTAT:
         if(!(config.mode&2)) return -214;
+        if(j->argument==Q9A_SS_RENAME) {
+            if(j->count!=sizeof(struct q9a_rename)) return -225;
+            return rename_file(p,(const struct q9a_rename *)j->data);
+        }
         if(j->argument==Q9A_SS_ATTR) {
             if(j->value&~0x8777U) return -203;
             return error(f_chmod(p->name,j->value&0x222?0:AM_RDO,AM_RDO));

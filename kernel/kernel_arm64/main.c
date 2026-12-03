@@ -1,21 +1,20 @@
 /* Q9 ARM64 cold start, UART and allocator bring-up; then enter the process runtime. */
 #include <stdint.h>
 #include "boot_info.h"
+#ifdef Q9A_BOARD_PI400
+#include "boot_modules.h"
+#include "q9x86_string.h"
+#endif
 #include "platform.h"
 #ifdef Q9A_BOARD_PI400
 #include "pi400/native/memory.h"
 extern int q9_pi_memory_reservations(struct q9_memory_map *);
-extern void q9_pi_early_console(void (*)(unsigned char));
-extern void q9_pi_update_tree(const void *);
 extern unsigned char __data_load[],__data_start[],__data_end[];
-extern void q9_pi_put(unsigned char);
 extern void q9_pi_power(uint64_t);
 #endif
 #include "q9x86_arena.h"
 #include "q9x86_errno.h"
 
-#define UART_DR (*(volatile uint32_t *)(uintptr_t)Q9A_UART_BASE)
-#define UART_FR (*(volatile uint32_t *)(uintptr_t)(Q9A_UART_BASE+0x18))
 #ifdef Q9A_IDENTITY_MMU
 #define HEAP_ALIGNMENT 4096
 #else
@@ -23,17 +22,17 @@ extern void q9_pi_power(uint64_t);
 #endif
 static unsigned char heap[1024 * 1024] __attribute__((aligned(HEAP_ALIGNMENT)));
 
-void q9a_puts(const char *text)
-{
-    while (*text) {
-#ifdef Q9A_BOARD_PI400
-        q9_pi_put((unsigned char)*text++);
-#else
-        while (UART_FR & (1U << 5)) { }
-        UART_DR = (unsigned char)*text++;
-#endif
-    }
-}
+static void (*early_console)(unsigned char);
+static void (*runtime_console)(void *,unsigned char);
+static void *console_context;
+static const void *platform_boot_context;
+void q9a_early_putchar(unsigned char ch) { if(early_console) early_console(ch); }
+const void *q9a_boot_context(void) { return platform_boot_context; }
+void q9a_set_console(void (*put)(void *,unsigned char),void *context)
+{ console_context=context;runtime_console=put; }
+void q9a_putchar(unsigned char ch)
+{ if(runtime_console) runtime_console(console_context,ch);else q9a_early_putchar(ch); }
+void q9a_puts(const char *text) { while(*text) q9a_putchar((unsigned char)*text++); }
 
 #ifdef Q9A_TEST
 static void finish(unsigned int result)
@@ -47,11 +46,6 @@ static void finish(unsigned int result)
 }
 
 #endif
-
-int q9a_getchar(void)
-{
-    return (UART_FR & (1U << 4)) ? -1 : (int)(UART_DR & 255U);
-}
 
 void q9a_power(uint64_t operation)
 {
@@ -68,19 +62,61 @@ static void memory_amount(uint64_t bytes)
 {
     char digits[24];unsigned n=0;uint64_t value=bytes/1024;
     do { digits[n++]=(char)('0'+value%10);value/=10; } while(value);
-    while(n) q9_pi_put((unsigned char)digits[--n]);
+    while(n) q9a_putchar((unsigned char)digits[--n]);
     q9a_puts(" KiB");
 }
 #endif
 extern void q9a_enable_identity_mmu(void *, size_t);
 extern void q9a_start_runtime(Q9X_Arena *, uint64_t, uint64_t, const struct q9a_boot_info *);
 
+#ifdef Q9A_BOARD_PI400
+static int boot_read(void *context,void *out,size_t size)
+{
+    const uint8_t **source=context;
+    memcpy(out,*source,size);*source+=size;return 0;
+}
+static const struct q9a_boot_info *prepare_boot(const struct q9a_boot_info *input)
+{
+    uintptr_t p=(uintptr_t)input;
+    if(p<Q9A_BOOT_ADDRESS || p>0x200000-sizeof(*input)) return 0;
+    if(input->magic!=Q9A_BOOT_FILE_MAGIC) return input;
+    if((uintptr_t)input->modules!=Q9A_BOOT_FILE_ADDRESS ||
+       input->count>Q9A_BOOT_FILE_LIMIT || input->count<Q9A_BOOT_ENTRY_OFFSET+4) return 0;
+    struct q9a_boot_info *output=(void *)0x100000;
+    struct q9a_boot_module *modules=(void *)0x100040;
+    const uint8_t *source=(const void *)input->modules,*kernel;
+    size_t size;
+    if(q9_boot_bundle(boot_read,&source,input->count,(void *)0x101000,0xff000,
+                      modules,output,&kernel,&size)) return 0;
+    extern const uint8_t q9a_kernel_module[],__bss_start[];
+    /* The raw stream must begin with this exact kernel image. All format,
+     * profile, type and directory checks remain in the kernel runtime. */
+    if(size!=(size_t)(__bss_start-q9a_kernel_module) ||
+       q9a_read32(kernel+0x24)!=Q9A_BOOT_ENTRY_OFFSET ||
+       memcmp(kernel,q9a_kernel_module,size)) return 0;
+    output->early_put=input->early_put;
+    return output;
+}
+#endif
 void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
 {
     (void)boot_info;
     (void)firmware_dtb;
 #ifdef Q9A_BOARD_PI400
     for(size_t i=0;i<(size_t)(__data_end-__data_start);i++) __data_start[i]=__data_load[i];
+#endif
+#ifdef Q9A_BOARD_PI400
+    /* Diagnostics use the bootstrap console until native drivers start. */
+    if((uintptr_t)boot_info>=Q9A_BOOT_ADDRESS && (uintptr_t)boot_info<=0x200000-sizeof(*boot_info))
+        early_console=boot_info->early_put;
+    boot_info=prepare_boot(boot_info);
+    if(!boot_info) {
+        q9a_puts("Q9 kernel: invalid boot module stream\r\n");
+        goto fail;
+    }
+#endif
+#ifndef Q9A_BOARD_PI400
+    if(boot_info) early_console=boot_info->early_put;
 #endif
     static Q9X_Arena arena;
     void *first = 0, *second = 0;
@@ -109,8 +145,8 @@ void q9a_main(const struct q9a_boot_info *boot_info, const void *firmware_dtb)
     finish(0);
 #else
 #ifdef Q9A_BOARD_PI400
-    q9_pi_early_console(boot_info->early_put);
-    q9_pi_update_tree(firmware_dtb);
+    early_console=boot_info->early_put;
+    platform_boot_context=firmware_dtb;
     struct q9_memory_map map;
     if(q9_memory_parse(firmware_dtb,256*1024,&map) &&
        q9_memory_exclude(&map,0,0x01000000) &&

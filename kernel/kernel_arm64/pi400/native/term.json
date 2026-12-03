@@ -1,12 +1,12 @@
 {
   "name": "term",
   "manager": "scf",
-  "driver": "scusb",
-  "port": 4271374336,
-  "irq": 105,
+  "driver": "scpicns",
+  "port": 0,
+  "irq": 0,
   "mode": 3,
-  "baud": 115200,
-  "clock": 48000000,
+  "baud": 0,
+  "clock": 0,
   "logical_unit_options": {
     "v_intr": 3,
     "v_quit": 5
@@ -30,6 +30,21 @@
       "13": "endorec",
       "21": "deline",
       "127": "delchrl"
+    }
+  },
+  "bindings": {
+    "input": {
+      "module": "usbhost",
+      "memory_limit": 1073741824
+    },
+    "output": {
+      "module": "vidpi"
+    },
+    "mirror": {
+      "module": "usbdev"
+    },
+    "control": {
+      "module": "maintpi"
     }
   }
 }

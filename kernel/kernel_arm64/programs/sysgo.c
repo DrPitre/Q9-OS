@@ -9,7 +9,7 @@ int q9a_program(const char *parameters, const struct q9a_fork_params *startup)
         "  Q9 Operating System\r\n"
         "  ARM64\r\n"
         "\r\n");
-#ifndef Q9A_BOARD_PI400
+#if !defined(Q9A_BOARD_PI400) || defined(Q9A_SD_BOOT)
     struct q9a_directories directories;
     char execution[256];
     if (!call(Q9A_DIRECTORIES,(uintptr_t)&directories,0).value) {

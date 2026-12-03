@@ -1,41 +1,48 @@
-/* Minimal QEMU virt loader: validate, copy and enter a fixed-address Q9 kernel. */
+/* Pi SD bootstrap reads a raw bootfile; the embedded path supports recovery/QEMU. */
 #include <stdint.h>
 #include <stddef.h>
 #include "../boot_info.h"
+#ifndef Q9A_SD_BOOT
 #include "../abi.h"
-#include "../platform.h"
 #include "../module_format.h"
 #include "../module_bytes.h"
+#endif
+#include "../platform.h"
 #ifdef Q9A_BOARD_PI400
 static unsigned char firmware_tree[256*1024] __attribute__((aligned(16)));
 extern void q9_pi_video_init(void);
 extern void q9_pi_video_put(unsigned char);
 #endif
+#ifndef Q9A_SD_BOOT
 extern const uint64_t q9boot_kernel_profile[2];
 extern const struct q9a_boot_info q9a_boot_info;
 extern const uint8_t q9boot_kernel[], q9boot_kernel_end[];
+#else
+extern const char *q9_boot_sd(struct q9a_boot_info *,void *,size_t);
+#endif
 #define KERNEL_ADDRESS ((uint64_t)Q9A_KERNEL_ADDRESS)
 #define RAM_END ((uint64_t)Q9A_RAM_END)
 
-static void put(const char *s)
+static void early_put(unsigned char ch)
 {
-    volatile uint32_t *data = (void *)(uintptr_t)Q9A_UART_BASE;
-    volatile uint32_t *flags = (void *)(uintptr_t)(Q9A_UART_BASE+0x18);
-    while (*s) {
 #ifdef Q9A_BOARD_PI400
-        q9_pi_video_put((unsigned char)*s);
+    q9_pi_video_put(ch);
 #endif
-        while (*flags & (1U << 5)) { }
-        *data = (uint8_t)*s++;
-    }
+    volatile uint32_t *data=(void *)(uintptr_t)Q9A_UART_BASE;
+    volatile uint32_t *flags=(void *)(uintptr_t)(Q9A_UART_BASE+0x18);
+    while(*flags&(1U<<5)) {}
+    *data=ch;
 }
+static void put(const char *s) { while(*s) early_put((unsigned char)*s++); }
 
+#ifndef Q9A_SD_BOOT
 static void fail(void) __attribute__((noreturn));
 static void fail(void)
 {
     put("Q9 boot: invalid kernel system module\r\n");
     for (;;) __asm__ volatile("wfe");
 }
+#endif
 void q9boot_main(const void *firmware_dtb)
 {
 #ifdef Q9A_BOARD_PI400
@@ -60,6 +67,27 @@ void q9boot_main(const void *firmware_dtb)
     put("Q9 Pi 400 boot loader\r\n");
 #endif
 #endif
+#ifdef Q9A_SD_BOOT
+    struct q9a_boot_info handoff;
+    const char *error=q9_boot_sd(&handoff,(void *)Q9A_BOOT_FILE_ADDRESS,Q9A_BOOT_FILE_LIMIT);
+    if(error) {
+        put("Q9 boot: ");put(error);put("\r\n");
+        for(;;) __asm__ volatile("wfe");
+    }
+    const uint8_t *source=(const void *)handoff.modules;
+    uint8_t *destination=(void *)(uintptr_t)KERNEL_ADDRESS;
+    /* Copy the uninterpreted stream. Kernel entry clears its own BSS; the
+     * untouched staging copy remains available for kernel module validation. */
+    for(size_t i=0;i<handoff.count;i++) destination[i]=source[i];
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    size_t line_size=(size_t)4<<((ctr>>16)&15);
+    for(uintptr_t p=KERNEL_ADDRESS;p<KERNEL_ADDRESS+handoff.count;p+=line_size)
+        __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+    __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" : : : "memory");
+    ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)
+        (KERNEL_ADDRESS+Q9A_BOOT_ENTRY_OFFSET))(&handoff,firmware_tree);
+#else
     const uint8_t *m = q9boot_kernel;
     size_t available = (size_t)(q9boot_kernel_end - m);
     if (!q9a_module_integrity(m, available) || q9boot_kernel_profile[0] != Q9A_ABI_REV) fail();
@@ -91,7 +119,13 @@ void q9boot_main(const void *firmware_dtb)
     ((void (*)(const struct q9a_boot_info *,const void *))(uintptr_t)(address + entry))(&handoff,firmware_tree);
 #else
     (void)firmware_dtb;
-    ((void (*)(const struct q9a_boot_info *))(uintptr_t)(address + entry))(&q9a_boot_info);
+    struct q9a_boot_info handoff=q9a_boot_info;
+    handoff.early_put=early_put;
+    ((void (*)(const struct q9a_boot_info *))(uintptr_t)(address + entry))(&handoff);
 #endif
     fail();
+#endif
+#ifdef Q9A_SD_BOOT
+    for(;;) __asm__ volatile("wfe");
+#endif
 }

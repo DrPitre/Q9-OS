@@ -26,7 +26,12 @@ case "${Q9A_BOARD:-virt}" in
     virt) ;;
     pi400)
         defs="$defs -DQ9A_BOARD_PI400=1 -DQ9A_PI_RECOVERY=${Q9A_PI_RECOVERY:-0} -DQ9A_PI_DEBUG=${Q9A_PI_DEBUG:-0}"
-        export Q9A_RESIDENT_COMMANDS=all
+        export Q9A_BOOT_SOURCE=${Q9A_BOOT_SOURCE:-sd}
+        case "$Q9A_BOOT_SOURCE" in
+            sd) defs="$defs -DQ9A_SD_BOOT=1"; export Q9A_RESIDENT_COMMANDS=${Q9A_RESIDENT_COMMANDS:-core} ;;
+            embedded) export Q9A_RESIDENT_COMMANDS=${Q9A_RESIDENT_COMMANDS:-all} ;;
+            *) echo "Q9A_BOOT_SOURCE must be sd or embedded" >&2; exit 2 ;;
+        esac
         export Q9A_INIT_CONFIG=${Q9A_INIT_CONFIG:-"$here/pi400/native/init.json"}
         export Q9A_TERM_CONFIG=${Q9A_TERM_CONFIG:-"$here/pi400/native/term.json"}
         sed 's/0x40200000/0x00200000/g' "$here/kernel.ld" > "$out/kernel-pi.ld"
@@ -69,13 +74,34 @@ fi
 echo "Built $out/q9arm64.elf"
 
 python3 "$here/tools_build_kernel.py" "$out"
-for source in "$here/boot/entry.S" "$here/boot/loader.c" "$out/kernel_payload.S" "$out/bootmodules.S"; do
+if [ "${Q9A_BOOT_SOURCE:-embedded}" = sd ]; then
+    python3 "$here/tools_build_bootfile.py" "$out"
+    # The bootstrap has no embedded modules and must leave the kernel's
+    # 1..2 MiB module placement area untouched.
+    sed 's/__boot_stack_top < 0x00200000/__boot_stack_top < 0x00100000/' "$boot_script" > "$out/boot-sd.ld"
+    boot_script="$out/boot-sd.ld"
+    set -- "$here/boot/entry.S" "$here/boot/loader.c"
+else
+    set -- "$here/boot/entry.S" "$here/boot/loader.c" "$out/kernel_payload.S" "$out/bootmodules.S"
+fi
+for source in "$@"; do
     name=$(basename "$source"); name=${name%.*}
     "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -O2 -ffreestanding \
         -fno-builtin -fno-stack-protector -mgeneral-regs-only -mstrict-align \
         -Wall -Wextra -Werror $defs -c "$source" -o "$out/boot_$name.o"
 done
-set -- "$out/boot_entry.o" "$out/boot_loader.o" "$out/boot_kernel_payload.o" "$out/boot_bootmodules.o"
+set -- "$out/boot_entry.o" "$out/boot_loader.o"
+if [ "${Q9A_BOOT_SOURCE:-embedded}" = embedded ]; then
+    set -- "$@" "$out/boot_kernel_payload.o" "$out/boot_bootmodules.o"
+else
+    for source in "$here/boot/sd.c" "$here/../../driver/block/pi400/device.c" "$here/../../driver/block/pi400/sdhost.c" "$here/../../fileman/fatfm/vendor/ff.c" "$here/../../fileman/fatfm/string.c"; do
+        name=$(basename "$source" .c)
+        "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -O2 -ffreestanding -fno-builtin \
+            -fno-stack-protector -mgeneral-regs-only -mstrict-align -I"$here" -I"$here/boot" \
+            -DZEPHYR_CONFIG_OVERRIDE=fatfs_config.h -c "$source" -o "$out/boot_sd_$name.o"
+        set -- "$@" "$out/boot_sd_$name.o"
+    done
+fi
 if [ "${Q9A_BOARD:-virt}" = pi400 ]; then
     "$cc" --target=aarch64-none-elf -mcpu=cortex-a72 -O2 -ffreestanding -fno-builtin -mgeneral-regs-only \
         -DQ9A_PI_DEBUG=${Q9A_PI_DEBUG:-0} -c "$here/../../driver/video/pi400/display.c" -o "$out/boot_pi_video.o"
@@ -88,6 +114,9 @@ echo "Built $out/q9boot.elf (Q9 module boot loader)"
 
 if [ "${Q9A_BOARD:-virt}" = pi400 ]; then
     llvm-objcopy -O binary "$out/q9boot.elf" "$out/q9pi400.img"
-    echo "Built $out/q9pi400.img (standalone Pi 400 image)"
+    echo "Built $out/q9pi400.img (Pi 400 ${Q9A_BOOT_SOURCE} bootstrap)"
+    if [ "$Q9A_BOOT_SOURCE" = sd ]; then
+        cp "$out/q9pi400.img" "$out/rootfs/DD/q9pi400.img"
+    fi
     python3 "$here/pi400/native/update_tool.py" pack "$out/q9pi400.img" "$out/q9pi400.q9u"
 fi

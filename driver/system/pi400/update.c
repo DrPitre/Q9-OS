@@ -1,7 +1,7 @@
 /* Explicit, polled CDC RAM update. No SD writes and no background activation. */
-#include "platform.h"
-#include "update_format.h"
-#include "memory.h"
+#include "maintenance.h"
+#include "pi400/native/update_format.h"
+#include "pi400/native/memory.h"
 extern int q9_pi_memory_reservations(struct q9_memory_map *);
 #include <stdint.h>
 #include <string.h>
@@ -12,7 +12,8 @@ extern void q9_pi_usb_quiet(int);
 extern int q9_pi_keyboard_getchar(void);
 extern int q9_pi_keyboard_stop(void);
 extern uint32_t q9_pi_millis(void);
-extern const unsigned char q9_update_jump_start[],q9_update_jump_end[];
+extern const unsigned char q9_update_jump_start[] __attribute__((visibility("hidden")));
+extern const unsigned char q9_update_jump_end[] __attribute__((visibility("hidden")));
 static const void *saved_tree;
 void q9_pi_update_tree(const void *tree) { saved_tree=tree; }
 static void say(const char *s) { while(*s) q9_pi_put((unsigned char)*s++); }

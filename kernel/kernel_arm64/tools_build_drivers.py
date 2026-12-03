@@ -33,7 +33,9 @@ flags=['--target=aarch64-none-elf','-mcpu=cortex-a72','-std=c11','-O2','-g','-ff
        '-I'+str(repo/'fileman/fatfm/vendor'),'-I'+str(here),'-I'+str(native),'-I'+str(native/'include'),'-I'+str(tiny/'src'),
        '-I'+str(Path(os.environ['Q9_TOOLS_ROOT'])/'ports/arm64/include')]
 fat=repo/'fileman/fatfm'
+maintenance=repo/'driver/system/pi400'
 groups={
+ 'maintpi':[maintenance/'maintenance.c',maintenance/'update.c',native/'update_format.c',native/'update_jump.S',native/'memory.c',native/'firmware.c',common],
  'fatfm':[fat/'fatfm.c',fat/'string.c',fat/'vendor/ff.c',fat/'vendor/ffunicode.c',common],
  'sdpi':[repo/'driver/block/pi400/device.c',repo/'driver/block/pi400/sdhost.c',common],
  'vidpi':[video/'display.c',video/'framebuffer.c',common],

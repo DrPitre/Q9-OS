@@ -24,6 +24,7 @@ static int equal(const char *a,const char *b) { while(*a && *a==*b) { a++;b++; }
 static int64_t block(void *ctx,uint64_t op,uintptr_t a,uintptr_t b)
 {
     (void)ctx;(void)b;
+    if(op==Q9D_START || op==Q9D_STOP) return 0;
     if(op==Q9D_BLOCK_INFO) { *(struct q9a_block_info *)a=(struct q9a_block_info){(disk_end-disk_image)/512,512,0};return 0; }
     if(op==Q9D_BLOCK_SYNC) return 0;
     struct q9a_block_read *r=(struct q9a_block_read *)a;
@@ -42,6 +43,13 @@ static int link_module(void *ctx,const char *name,unsigned type,struct q9a_modul
     else if(type==13 && equal(name,"fatfm")) *v=(struct q9a_module_view){fat_module,(size_t)(fat_end-fat_module),fat_info.exec_offset,fat_info.name_offset};
     else if(type==14 && equal(name,"sdpi")) *v=(struct q9a_module_view){(const uint8_t *)(uintptr_t)block-88,128,88,0};
     else return -1;
+    return 0;
+}
+static int instantiate(void *ctx,const struct q9a_module_view *view,uint64_t ceiling,struct q9a_native_allocation *out)
+{
+    (void)ctx;(void)ceiling;
+    if(view->image==fat_module) *out=(struct q9a_native_allocation){.instance=fm};
+    else *out=(struct q9a_native_allocation){.instance={disk_image,block}};
     return 0;
 }
 static void unlink_module(void *ctx,const struct q9a_module_view *v) { (void)ctx;(void)v; }
@@ -68,7 +76,7 @@ int test(void)
     if(!q9a_data_initialize(fat_module,&fat_info,fm_data,sizeof(fm_data),(uintptr_t)fat_module,(uintptr_t)fm_data)) return 3;
     fm=(struct q9a_driver_instance){fm_data,(q9a_driver_entry)(uintptr_t)(fat_module+fat_info.exec_offset)};
     struct q9a_io_dependencies deps={.allocate=allocate,.release=release,.path_limit=64,
-        .link_module=link_module,.unlink_module=unlink_module,.block={disk_image,block},.local_fileman=fm};
+        .link_module=link_module,.unlink_module=unlink_module,.instantiate=instantiate};
     if(q9a_ioman_start(io_data,sizeof(io_data),&deps,&io) || io.abi!=Q9A_IO_ABI) return 4;
     if(io.fork(io_data,1,0,"/dd",0)) return 5;
     __asm__ volatile("mov x28,#0x1234":::"memory");
@@ -89,6 +97,15 @@ int test(void)
     if(dispatch(Q9A_I_READ,(uint64_t)path,data,32,0)!=32) return 20;
     struct q9a_fd_info fd={.id=(uint32_t)data[29]<<16|(uint32_t)data[30]<<8|data[31]};
     if(dispatch(Q9A_I_GETSTT,(uint64_t)path,&fd,sizeof(fd),Q9A_SS_FDINFO) || fd.fd[12]!=12) return 21;
+    struct q9a_rename rename={.old_name="file.txt",.new_name="renamed.txt"};
+    if(dispatch(Q9A_I_SETSTT,(uint64_t)path,&rename,sizeof(rename)-1,Q9A_SS_RENAME)!=-225) return 27;
+    int64_t held=dispatch(Q9A_I_OPEN,0,"file.txt",0,1);if(held<0) return 31;
+    if(dispatch(Q9A_I_SETSTT,(uint64_t)path,&rename,sizeof(rename),Q9A_SS_RENAME)!=-253) return 32;
+    if(dispatch(Q9A_I_CLOSE,(uint64_t)held,0,0,0)) return 33;
+    if(dispatch(Q9A_I_SETSTT,(uint64_t)path,&rename,sizeof(rename),Q9A_SS_RENAME)) return 28;
+    if(dispatch(Q9A_I_OPEN,0,"file.txt",0,1)!=-216) return 29;
+    struct q9a_rename undo={.old_name="renamed.txt",.new_name="file.txt"};
+    if(dispatch(Q9A_I_SETSTT,(uint64_t)path,&undo,sizeof(undo),Q9A_SS_RENAME)) return 30;
     if(dispatch(Q9A_I_CLOSE,(uint64_t)path,0,0,0)) return 22;
     if(dispatch(Q9A_I_DELETE,0,"file.txt",0,0)) return 23;
     uint64_t saved;__asm__ volatile("mov %0,x28":"=r"(saved));if(saved!=0x1234) return 24;

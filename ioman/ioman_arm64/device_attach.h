@@ -45,10 +45,16 @@ static int attach_device(struct state *s, const char *pathname)
         if(deps->link_module(deps->module_context,config.manager,13,&manager) ||
             deps->link_module(deps->module_context,config.driver,14,&driver)) goto invalid;
         if(!callable(&manager,(uintptr_t)manager.image+manager.entry) || !callable(&driver,(uintptr_t)driver.image+driver.entry)) goto invalid;
+        if(!deps->driver_state) { deps->driver_size=Q9A_CHAR_STATE_SIZE;deps->driver_state=deps->allocate(deps->driver_size); }
+        if(!deps->console_state) deps->console_state=deps->allocate(Q9A_SCF_STATE_SIZE);
+        if(!deps->driver_state || !deps->console_state) goto invalid;
         q9a_char_init init_driver=(q9a_char_init)(uintptr_t)(driver.image+driver.entry);
-        struct q9a_char_ops chars;
-        if(init_driver(deps->driver_state,deps->driver_size,&config.device,&chars) || chars.abi!=Q9A_IO_ABI ||
-            chars.state!=deps->driver_state || !callable(&driver,(uintptr_t)chars.read) || !callable(&driver,(uintptr_t)chars.write)) goto invalid;
+        struct q9a_device_environment environment={&descriptor,s,native_acquire,native_quiesce,
+            deps->services,deps->boot_context};
+        struct q9a_char_ops chars={0};
+        if(init_driver(deps->driver_state,deps->driver_size,&config.device,&chars,&environment) || chars.abi!=Q9A_IO_ABI ||
+            chars.state!=deps->driver_state || !callable(&driver,(uintptr_t)chars.read) || !callable(&driver,(uintptr_t)chars.write) ||
+            (chars.control && !callable(&driver,(uintptr_t)chars.control))) goto invalid;
         q9a_scf_init init_manager=(q9a_scf_init)(uintptr_t)(manager.image+manager.entry);
         if(init_manager(deps->console_state,Q9A_SCF_STATE_SIZE,&chars,&config.path,&config.unit,&deps->console) ||
             deps->console.abi!=Q9A_IO_ABI || !callable(&manager,(uintptr_t)deps->console.open) ||
@@ -56,6 +62,7 @@ static int attach_device(struct state *s, const char *pathname)
             !callable(&manager,(uintptr_t)deps->console.close) || !callable(&manager,(uintptr_t)deps->console.getstat) ||
             !callable(&manager,(uintptr_t)deps->console.cancel) || !callable(&manager,(uintptr_t)deps->console.setstat)) goto invalid;
         for(i=0;name[i];i++) s->device_name[i]=name[i]; s->device_name[i]=0;
+        s->chars=chars;
         s->device_mode=config.device.mode;
         if(q9ioman_register_backend(&s->manager,s->device_name,&s->term_backend,s)) goto invalid;
         s->attached=1;
@@ -64,18 +71,15 @@ static int attach_device(struct state *s, const char *pathname)
         if(s->remote_attached || !q9a_block_descriptor_parse(&descriptor,&config)) goto invalid;
         if(deps->link_module(deps->module_context,config.manager,13,&manager) ||
            deps->link_module(deps->module_context,config.driver,14,&driver)) goto invalid;
-        if(!deps->block.data || !deps->local_fileman.data ||
-           (uintptr_t)deps->block.entry!=(uintptr_t)driver.image+driver.entry ||
-           (uintptr_t)deps->local_fileman.entry!=(uintptr_t)manager.image+manager.entry ||
-           !callable(&manager,(uintptr_t)deps->local_fileman.entry) ||
-           !callable(&driver,(uintptr_t)deps->block.entry)) goto invalid;
+        if(native_module(s,config.driver,14,0,1,&s->block) ||
+           native_module(s,config.manager,13,0,0,&s->local_fileman)) goto invalid;
         struct q9a_fatfm_config fat={.abi=Q9A_FATFM_ABI,.partition=config.partition,
-            .mode=config.mode,.block=deps->block};
+            .mode=config.mode,.block=s->block};
         memcpy(fat.device,name,i+1);
-        if(q9a_driver_call(&deps->local_fileman,Q9D_START,(uintptr_t)&fat,sizeof(fat))) goto invalid;
+        if(q9a_driver_call(&s->local_fileman,Q9D_START,(uintptr_t)&fat,sizeof(fat))) goto invalid;
         s->remote=(struct q9a_rfm_ops){.abi=Q9A_RFM_ABI,.submit=local_submit,
             .cancel=local_cancel,.poll=local_poll,.interrupt=local_interrupt};
-        deps->remote_state=&deps->local_fileman;
+        deps->remote_state=&s->local_fileman;
         memcpy(s->remote_name,name,i+1);
         if(q9ioman_register_backend(&s->manager,s->remote_name,&s->remote_backend,s)) goto invalid;
         s->remote_mode=config.mode;s->remote_attached=1;
@@ -86,6 +90,9 @@ static int attach_device(struct state *s, const char *pathname)
         if(deps->link_module(deps->module_context,config.manager,13,&manager) ||
             deps->link_module(deps->module_context,config.driver,14,&driver)) goto invalid;
         if(!callable(&manager,(uintptr_t)manager.image+manager.entry) || !callable(&driver,(uintptr_t)driver.image+driver.entry)) goto invalid;
+        if(!deps->remote_state) { deps->remote_size=Q9A_RFM_STATE_SIZE;deps->remote_state=deps->allocate(deps->remote_size); }
+        if(!deps->transport_state) { deps->transport_size=Q9A_DWIO_STATE_SIZE;deps->transport_state=deps->allocate(deps->transport_size); }
+        if(!deps->remote_state || !deps->transport_state) goto invalid;
         q9a_dwio_init init_driver=(q9a_dwio_init)(uintptr_t)(driver.image+driver.entry);
         struct q9a_dwio_ops transport;
         if(init_driver(deps->transport_state,deps->transport_size,&config.device,&transport) || transport.abi!=Q9A_DWIO_ABI ||

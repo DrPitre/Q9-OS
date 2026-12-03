@@ -27,12 +27,13 @@ def build_block_descriptor(config):
 
 def build_descriptor(config):
     keys = {'name', 'manager', 'driver', 'port', 'irq', 'mode', 'baud', 'clock', 'path_options'}
-    if set(config) - {'logical_unit_options'} != keys: raise ValueError('invalid descriptor keys')
+    if set(config) - {'logical_unit_options','bindings'} != keys: raise ValueError('invalid descriptor keys')
     for field in ('name', 'manager', 'driver'):
         if not isinstance(config[field], str) or not re.fullmatch('[a-z][a-z0-9]{0,30}', config[field]):
             raise ValueError('descriptor module names must be lowercase')
     for field, maximum in [('port', 2**64-1), ('irq', 1023), ('mode', 3), ('baud', 4_000_000), ('clock', 2**32-1)]:
-        if type(config[field]) is not int or not 0 < config[field] <= maximum: raise ValueError('invalid '+field)
+        minimum=0 if field!='mode' and config.get('bindings') else 1
+        if type(config[field]) is not int or not minimum <= config[field] <= maximum: raise ValueError('invalid '+field)
     opts = config['path_options']
     fields = ['pd_eorch', 'pd_eofch', 'pd_tabch', 'pd_bellch', 'pd_bspch', 'pd_case', 'pd_backsp',
               'pd_delete', 'pd_echo', 'pd_alf', 'pd_pause', 'pd_insm', 'pd_nulls', 'pd_page', 'pd_tabsiz']
@@ -69,9 +70,29 @@ def build_descriptor(config):
     image = bytearray(entry+72) + path + unit
     manager_offset = len(image); image += config['manager'].encode()+b'\0'
     driver_offset = len(image); image += config['driver'].encode()+b'\0'
+    bindings = config.get('bindings', {})
+    roles = ('input','output','mirror','control')
+    if not isinstance(bindings,dict) or set(bindings)-set(roles): raise ValueError('invalid console bindings')
+    records=[]
+    for role in roles:
+        binding=bindings.get(role)
+        if binding is None: records.append((0,0)); continue
+        if not isinstance(binding,dict) or set(binding)-{'module','memory_limit'} or 'module' not in binding:
+            raise ValueError('invalid binding')
+        if not re.fullmatch('[a-z][a-z0-9]{0,30}',binding['module']): raise ValueError('invalid bound module')
+        limit=binding.get('memory_limit',0)
+        if type(limit) is not int or limit<0 or limit>2**64-1: raise ValueError('invalid memory limit')
+        offset=len(image); image+=binding['module'].encode()+b'\0';records.append((offset,limit))
+    binding_offset=0
+    if bindings:
+        if not ('input' in bindings or 'mirror' in bindings) or not ('output' in bindings or 'mirror' in bindings):
+            raise ValueError('console needs input and output bindings')
+        image+=bytes(-len(image)%8);binding_offset=len(image)
+        image+=struct.pack('<II',1,4)
+        for offset,limit in records: image+=struct.pack('<IIQ',offset,0,limit)
     name_offset = len(image); image += config['name'].encode()+b'\0'
     struct.pack_into('<QHHHHIIHH', image, entry, config['port'], 0, 832, 0, config['mode'], manager_offset, driver_offset, 1, 0)
-    struct.pack_into('<8I', image, entry+40, 1, 72, path_offset, unit_offset, config['irq'], config['baud'], config['clock'], 0)
+    struct.pack_into('<8I', image, entry+40, 1, 72, path_offset, unit_offset, config['irq'], config['baud'], config['clock'], binding_offset)
     struct.pack_into('<HHI', image, 0, MODULE_SYNC, FORMAT_REVISION, 0)
     struct.pack_into('<I', image, 12, name_offset)
     struct.pack_into('<HHHH', image, 16, 0x111, 0x0f01, 0x8000, 1)

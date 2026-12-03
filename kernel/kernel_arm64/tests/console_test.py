@@ -178,6 +178,13 @@ try:
     command(b'dump -m init 99999\r', b'offset outside module')
     command(b'dump -m init garbage\r', b'invalid starting offset')
     command(b'dump /dd/test\r', b'unable to open')
+    # First /dd use lazily allocates the resident RFM and DWIO workspaces.
+    # Check the exact one-time cost, then keep testing for per-process leaks.
+    attached_free = sum(size for _, size in memory_map(command(b'mfree -e\r', b'Free memory map:')))
+    assert initial_free-attached_free == 24576+16384, (initial_free, attached_free)
+    initial_free = attached_free
+    command(b'dump /dd/test\r', b'unable to open')
+    assert_free(initial_free)
     after_dump = module_rows(command(b'mdir -e\r', b'Module name'))
     assert after_dump[b'init'][7] == b'1' and after_dump[b'dump'][7] == b'0'
     descriptor = command(b'ident -m term\r', b'Descriptor off:')

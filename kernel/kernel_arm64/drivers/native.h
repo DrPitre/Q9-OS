@@ -11,7 +11,7 @@ enum q9a_driver_operation {
     Q9D_CONNECTED, Q9D_RX_COUNT, Q9D_RX_READ, Q9D_TX_SPACE, Q9D_TX_WRITE,
     Q9D_TX_FLUSH, Q9D_RX_CLEAR, Q9D_QUIET, Q9D_STATUS, Q9D_RECONNECT,
     Q9D_PROBE, Q9D_BLOCK_READ, Q9D_BLOCK_WRITE, Q9D_BLOCK_INFO, Q9D_BLOCK_SYNC,
-    Q9D_FILE_JOB
+    Q9D_FILE_JOB, Q9D_CONTROL
 };
 struct q9a_block_read { uint64_t sector; void *buffer; };
 struct q9a_block_info { uint64_t sectors; uint32_t sector_size,read_only; };
@@ -26,13 +26,24 @@ typedef int64_t (*q9a_driver_entry)(void *,uint64_t,uintptr_t,uintptr_t);
 struct q9a_driver_instance { void *data; q9a_driver_entry entry; };
 struct q9a_console_devices {
     uint64_t magic;
-    struct q9a_driver_instance display,keyboard,serial;
+    struct q9a_driver_instance output,input,mirror;
+};
+struct q9a_native_allocation {
+    struct q9a_driver_instance instance;
+    void *allocation;
+    size_t size;
 };
 #define Q9A_CONSOLE_DEVICES_MAGIC UINT64_C(0x5139434f4e533031)
 struct q9a_driver_services {
     uint64_t abi;
     int (*mailbox)(volatile uint32_t *);
     void (*diagnostic)(unsigned char);
+};
+struct q9a_control_config {
+    const void *boot_context;
+    struct q9a_console_devices console;
+    void *context;
+    int (*quiesce)(void *);
 };
 static inline int64_t q9a_driver_call(const struct q9a_driver_instance *d,uint64_t op,uintptr_t a,uintptr_t b)
 { return d->entry?d->entry(d->data,op,a,b):-1; }

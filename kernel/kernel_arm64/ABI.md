@@ -1190,3 +1190,39 @@ acquires and starts the auxiliary modules, owns their instances, and provides
 byte I/O and control callbacks. It also selects which instances remain active
 until a RAM-update handoff. Rebuild the kernel, IOMan, SCF and character drivers
 together for this ABI change.
+
+## Native user-process debugger
+
+`Q9A_DEBUG` (0xf8) takes x0 pointing to `q9a_debug_request` and x1 equal to
+its exact structure size. `debug_abi.h` defines the versioned native ARM64
+interface; this is not a Microware F_DEBUG or F_SYSDBG binary ABI. Launch
+copies the bounded pathname/parameter data and creates a child stopped at
+entry, before it can execute. Disk loads use the normal asynchronous loader
+and retry path. Status returns the saved EL0 registers and target memory bounds.
+
+All requests require that the target belongs to this debugger and is its child,
+with the usual owner/superuser check. Register and memory edits require a stop.
+PC must remain in the primary module's code; SP must be aligned inside the
+private stack. PSTATE is never writable through the API. Memory transfers are
+bounded to 4096 bytes and validated on both sides; writes can reach only the
+target's private data, stack and owned allocations, never shared text or kernel
+memory. Clearing/changing hardware breakpoints also requires a stop.
+
+On every exception return the kernel restores DBGBVR/DBGBCR slots for only the
+selected debug target, with EL0-only matching. Other contexts have those slots
+disabled. MDSCR/SS controls single-step; breakpoint step-over temporarily disables
+matching, executes one instruction, then restores breakpoints. Lower-EL debug
+exceptions stop only the debug target. Other EL0 faults stop for inspection with
+PC/ESR/FAR, while ordinary non-debugged faults retain their existing behavior.
+A step across a blocking syscall stops after completion, before the next user
+instruction. Pauses preserve the prior waiting/I/O state for continuation.
+
+Signals remain queued during a stop; kill still ends the target. Ordinary
+activation cannot bypass a debug stop. On debugger death the kernel terminates
+its remaining targets, preventing stranded suspended processes. The utility
+reaps target exit status through the ordinary wait service.
+
+Verify with `python3 tests/debug_test.py`: real QEMU breakpoints and steps,
+blocking SVC completion, unchanged shared text, another instance of the same
+module, target ownership, rejected ranges/register edits, pending signals,
+fault inspection, pause/continue, and debugger-death cleanup.

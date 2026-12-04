@@ -29,6 +29,7 @@ programs = [('platform', -17), ('tkvirt', -1), ('rtvirt', -10), ('scpl011', -4),
 known={name for name,_ in programs}
 programs += [(name,-18) for name in tool_manifest if name not in known]
 disk_programs = [('diskhello', 25), ('diskother', 26)] if os.environ.get('Q9A_LOAD_TEST') == '1' else []
+if os.environ.get('Q9A_DEBUG_TEST')=='1': disk_programs += [('debugloop',-19),('debugguard',-20),('debugsleep',-21)]
 if os.environ.get('Q9A_BOARD')=='pi400':
     programs += [('update', 33),('usbstat',34),('sdinfo',35),('usbinstall',36)]
     programs=[('tkbcm' if name=='tkvirt' else 'scpicns' if name=='scpl011' else name,command) for name,command in programs]
@@ -68,6 +69,7 @@ for name, command in programs:
     if name == 'usbinstall': source = here/'programs/usbinstall.c'
     if name == 'rfmcheck': source = here/'tests/modules/rfmcheck.c'
     if name in ('diskhello','diskother'): source = here/'tests/modules/diskhello.c'
+    if name in ('debugloop','debugguard','debugsleep'): source = here/'tests/modules'/(name+'.c')
     if name == 'spin': source = here/'tests/modules/spin.S'
     extra = port_flags if name in canonical else ['-I'+str(here)] if name in ('platform', 'tkvirt', 'tkbcm', 'rtvirt', 'rfm', 'scf', 'scpl011', 'scpicns', 'ioman', 'dwio') else []
     subprocess.run([cc, *flags, *extra, *(['-Wno-deprecated-non-prototype'] if name=='iso2kr' else []), '-DQ9A_COMMAND='+str(command), '-c', str(source), '-o', str(obj)], check=True)

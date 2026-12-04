@@ -18,6 +18,8 @@
 #include "q9x86_string.h"
 
 #include "process.h"
+#include "debug_abi.h"
+static void debug_stop(struct process *,unsigned,uint64_t);
 extern void q9a_puts(const char *);
 extern void q9a_early_putchar(unsigned char);
 extern const void *q9a_boot_context(void);
@@ -138,6 +140,8 @@ static int64_t io_service(const struct q9a_io_request *request)
 #include "runtime_devices.h"
 
 #include "runtime_clock.h"
+
+#include "process_debug.h"
 
 void q9a_kernel_fault(void)
 {

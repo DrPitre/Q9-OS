@@ -66,6 +66,8 @@ q9a_enter_user:
     mov sp, x1
     sub sp, sp, #272
 q9a_copy_frame:
+    /* C may clobber scratch registers; x0 returns the selected saved frame. */
+    bl q9a_debug_restore
     mov x1, sp
     mov x2, #17
 1:

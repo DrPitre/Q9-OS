@@ -49,6 +49,10 @@ static struct frame *schedule(void)
         while(chosen && !may_run(chosen)) chosen=chosen->queue_next;
         if(chosen) {
             uint32_t pid=chosen->pid;
+            if(chosen->debugger && chosen->debug_step && chosen->debug_syscall && chosen->io_pending!=2) {
+                if(chosen->debug_continue) chosen->debug_continue=chosen->debug_step=chosen->debug_skip=chosen->debug_syscall=0;
+                else { debug_stop(chosen,Q9DBG_STEPPED,UINT64_C(0x15)<<26);continue; }
+            }
             deliver_signal(chosen);
             if(find_process(pid)!=chosen || chosen->state!=Q9A_READY) continue;
             set_state(chosen,Q9A_RUNNING); chosen->slice_remaining=init_config.slice;

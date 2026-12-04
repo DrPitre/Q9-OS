@@ -42,7 +42,7 @@ The build stages a filesystem at `build/rootfs/DD/CMDS`. Normal `run.sh`
 starts DriveWire and installs these commands into `build/rfm-share/DD/CMDS`.
 All utility commands live in `CMDS`, outside `q9boot`. The build uses
 Q9-Tools `ports/arm64/commands.json` as its canonical tool manifest; the current
-QEMU image installs 45 commands, including native Q9 diagnostics. The bootfile retains
+QEMU image installs 46 commands, including native Q9 diagnostics. The bootfile retains
 the kernel, startup configuration, drivers, file managers, `sysgo`, and `q9sh`.
 A standalone QEMU boot without DriveWire can start the shell but cannot load
 the disk commands.
@@ -133,6 +133,17 @@ Sleep requests follow OS-9 timing: zero is indefinite, one tick yields, and
 larger counts wait n-1 interrupts before becoming ready. `sleep -s` uses
 1/256-second requests converted by the kernel's 100 Hz clock. Signals can wake sleepers; `kill` sends S_KILL and terminates a process with
 status 4. Intercept handlers and timed waits are supported (see ABI.md).
+
+## User debugger
+
+`debug program [arguments]` launches a child stopped at entry. Use `r` for
+registers, `l` for instructions, `d`/`e` for memory, `b`/`c` for hardware
+breakpoints, `t` to step, `g` to continue, `p` to pause, and `q` to terminate.
+A fault stops for inspection rather than terminating the debugged child.
+The debugger lives in `/dd/CMDS`, outside `q9boot`, and uses a bounded native
+service that permits only its own child. Shared module code is not patched.
+This is an initial ARM64 user debugger, without source symbols or kernel debugging.
+See Q9-Tools `SYSTEM/debug/README.md` for the full command list and limitations.
 
 ## Startup configuration
 

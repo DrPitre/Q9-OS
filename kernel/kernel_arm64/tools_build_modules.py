@@ -17,7 +17,8 @@ out = Path(sys.argv[1]).resolve()
 cc, ld = sys.argv[2:4]
 tools_root = Path(os.environ.get('Q9_TOOLS_ROOT', here.parents[2] / 'Q9-Tools')).resolve()
 port = tools_root / 'ports/arm64'
-canonical = {'mfree', 'mdir', 'procs', 'echo', 'sleep', 'dump', 'ident', 'tmode', 'dir', 'pwd', 'del', 'load', 'link', 'unlink', 'makdir', 'deldir', 'date'}
+tool_manifest=json.loads((port/'commands.json').read_text())
+canonical=set(tool_manifest)
 if not (port/'runtime.c').is_file():
     raise SystemExit('Q9-Tools ARM64 port not found; set Q9_TOOLS_ROOT to its checkout')
 folder = out / 'modules'
@@ -25,6 +26,8 @@ folder.mkdir(exist_ok=True)
 programs = [('platform', -17), ('tkvirt', -1), ('rtvirt', -10), ('scpl011', -4), ('scf', -5), ('ioman', -6), ('rfm', -3), ('dwio', -8), ('sysgo', 24), ('q9sh', 0), ('version', 2), ('mfree', 3), ('mdir', 4),
             ('procs', 5), ('uptime', 6), ('echo', 7), ('sleep', 8), ('fault', 9),
             ('reboot', 10), ('halt', 11), ('probe', 12), ('spin', 13), ('dump', 14), ('ident', 15), ('tmode', 19), ('dir', 21), ('pwd', 22), ('del', 23), ('load', 27), ('link', 28), ('unlink', 29), ('makdir', 30), ('deldir', 31), ('date', 32)]
+known={name for name,_ in programs}
+programs += [(name,-18) for name in tool_manifest if name not in known]
 disk_programs = [('diskhello', 25), ('diskother', 26)] if os.environ.get('Q9A_LOAD_TEST') == '1' else []
 if os.environ.get('Q9A_BOARD')=='pi400':
     programs += [('update', 33),('usbstat',34),('sdinfo',35),('usbinstall',36)]
@@ -32,7 +35,7 @@ if os.environ.get('Q9A_BOARD')=='pi400':
 programs += disk_programs
 if os.environ.get('Q9A_RFM_TEST') == '1': programs += [('rfmcheck', 17), ('scfcheck', 18), ('optcheck', 20)]
 pi400=os.environ.get('Q9A_BOARD')=='pi400'
-disk_commands=PI_DISK_COMMANDS if pi400 else DISK_COMMANDS
+disk_commands=tuple(dict.fromkeys((PI_DISK_COMMANDS if pi400 else DISK_COMMANDS)+tuple(tool_manifest)))
 flags = (['-DQ9A_SD_BOOT=1'] if os.environ.get('Q9A_BOOT_SOURCE')=='sd' else []) + (['-DQ9A_BOARD_PI400=1'] if pi400 else []) + ['--target=aarch64-none-elf', '-mcpu=cortex-a72', '-std=c11', '-O2', '-g',
          '-ffreestanding', '-fno-builtin', '-fno-stack-protector', '-fpie',
          '-fvisibility=hidden', '-fno-jump-tables', '-mgeneral-regs-only', '-mstrict-align',
@@ -46,9 +49,11 @@ subprocess.run([cc, *flags, '-c', str(here/'programs/system_start.S'), '-o', str
 runtime_obj = folder/'tools_runtime.o'
 port_flags = ['-D__Q9_ARM64__=1', '-I'+str(port/'include'), '-I'+str(here)]
 subprocess.run([cc, *flags, *port_flags, '-c', str(port/'runtime.c'), '-o', str(runtime_obj)], check=True)
+extra_obj=folder/'tools_extra.o'
+subprocess.run([cc,*flags,*port_flags,'-c',str(port/'extra.c'),'-o',str(extra_obj)],check=True)
 for name, command in programs:
     if not re.fullmatch('[a-z][a-z0-9]*', name): raise SystemExit('module names must be lowercase')
-    source = here.parents[1]/'driver/timer/tkvirt/tkvirt.c' if name in ('tkvirt','tkbcm') else tools_root/'SYSTEM'/name/(name+'.c') if name in canonical else here/'programs'/('shell.c' if command == 0 else 'commands.c')
+    source = here.parents[1]/'driver/timer/tkvirt/tkvirt.c' if name in ('tkvirt','tkbcm') else tools_root/tool_manifest[name]['source'] if name in canonical else here/'programs'/('shell.c' if command == 0 else 'commands.c')
     obj, elf, image, module = [folder / (name + ext) for ext in ['.o', '.elf', '.bin', '.mod']]
     if name == 'platform': source = here.parents[1]/'driver/system'/('pi400' if pi400 else 'virt')/'platform.c'
     if name == 'rtvirt': source = here.parents[1]/'driver/rtc/rtvirt/rtvirt.c'
@@ -65,7 +70,7 @@ for name, command in programs:
     if name in ('diskhello','diskother'): source = here/'tests/modules/diskhello.c'
     if name == 'spin': source = here/'tests/modules/spin.S'
     extra = port_flags if name in canonical else ['-I'+str(here)] if name in ('platform', 'tkvirt', 'tkbcm', 'rtvirt', 'rfm', 'scf', 'scpl011', 'scpicns', 'ioman', 'dwio') else []
-    subprocess.run([cc, *flags, *extra, '-DQ9A_COMMAND='+str(command), '-c', str(source), '-o', str(obj)], check=True)
+    subprocess.run([cc, *flags, *extra, *(['-Wno-deprecated-non-prototype'] if name=='iso2kr' else []), '-DQ9A_COMMAND='+str(command), '-c', str(source), '-o', str(obj)], check=True)
     system_entry = folder/'system_start.o'
     if name in ('platform', 'rtvirt', 'rfm', 'scf', 'scpl011', 'scpicns', 'ioman', 'dwio'):
         system_entry = folder/(name+'_start.o')
@@ -80,6 +85,7 @@ for name, command in programs:
         startup = folder/(name+'_crt.o')
         subprocess.run([cc, *flags, *port_flags, '-DQ9A_TOOL_NAME="'+name+'"', '-c', str(port/'start.c'), '-o', str(startup)], check=True)
         linked += [startup, runtime_obj]
+        if tool_manifest[name].get('extra'): linked.append(extra_obj)
     name_asm = folder/(name+'_name.S')
     name_obj = folder/(name+'_name.o')
     name_asm.write_text('.section .rodata.module_name, "a"\n.global q9a_module_name\nq9a_module_name:\n.asciz "'+name+'"\n')
@@ -92,7 +98,7 @@ for name, command in programs:
         from shared_module import build_shared
         rows=subprocess.check_output(['llvm-nm','-n',str(elf)],text=True).splitlines()
         symbols={r.split()[2]:int(r.split()[0],16) for r in rows if len(r.split())==3}
-        packed=build_shared(elf.read_bytes(),symbols['q9a_module_name'],stack_size=65536 if name=='deldir' else 16384)
+        packed=build_shared(elf.read_bytes(),symbols['q9a_module_name'],stack_size=tool_manifest[name].get('stack',16384) if name in canonical else 16384)
         module.write_bytes(packed);image.write_bytes(packed[88:])
         continue
     # A module can be loaded at any page-aligned address without absolute fixups.
@@ -161,6 +167,9 @@ if resident_profile not in ('core','all'): raise SystemExit('Q9A_RESIDENT_COMMAN
 programs=[item for item in programs if (not pi400 or item[0] not in ('rfm','dwio','rtvirt')) and item not in disk_programs and
           (resident_profile=='all' or item[0] not in disk_commands)]
 stage(out, disk_commands)
+(out/'rootfs/arm64-tools.json').write_text(json.dumps({
+    'installed':{name:tool_manifest[name]['source'] for name in tool_manifest},
+    'unavailable':json.loads((port/'unsupported.json').read_text())},indent=2)+'\n')
 assembly = ['.section .rodata.bootmodules, "a"']
 for name, _ in programs:
     module = folder/(name+'.mod')

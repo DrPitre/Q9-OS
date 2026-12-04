@@ -138,6 +138,7 @@ int q9a_program(const char *parameters)
             put("sdinfo: identify SD card and read partitions\r\nusbstat: USB connection status\r\nupdate: receive a native Pi image over USB and restart from RAM\r\n");
 #endif
             put("version mfree (mem) mdir dir makdir del deldir dump ident tmode procs uptime date echo sleep fault probe spin reboot halt\r\n");
+    put("More installed commands: dir /dd/CMDS\r\n");
             put("shell: command & | wait | kill pid | exit | < input > output >> errors\r\n");
             put("modules: load file | link name | unlink name\r\n");
             put("directories: chd path | chx path | pwd [-x]\r\n");

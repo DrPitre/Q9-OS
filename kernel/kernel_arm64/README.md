@@ -40,7 +40,9 @@ Individual commands are available as `build/modules/*.mod`, with corresponding
 ELF files for debugging. Q9 executes the modules, not their ELF intermediates.
 The build stages a filesystem at `build/rootfs/DD/CMDS`. Normal `run.sh`
 starts DriveWire and installs these commands into `build/rfm-share/DD/CMDS`.
-All 24 utility commands live in `CMDS`, outside `q9boot`. The bootfile retains
+All utility commands live in `CMDS`, outside `q9boot`. The build uses
+Q9-Tools `ports/arm64/commands.json` as its canonical tool manifest; the current
+QEMU image installs 45 commands, including native Q9 diagnostics. The bootfile retains
 the kernel, startup configuration, drivers, file managers, `sysgo`, and `q9sh`.
 A standalone QEMU boot without DriveWire can start the shell but cannot load
 the disk commands.
@@ -300,8 +302,11 @@ remain unsupported. See ABI.md for group-reuse limits and the native execution
 prefix. Run `python3 tests/module_loading_test.py` for real DriveWire coverage.
 
 
-The default boot image excludes all 24 utility commands. They are stored as
+The default boot image excludes all utility commands. They are stored as
 extensionless executable module files in `/dd/CMDS` and loaded on demand.
+The availability report is `build/rootfs/arm64-tools.json`; missing kernel
+services and architecture-specific tools are listed explicitly and are not
+installed as placeholders. Use `dir /dd/CMDS` to list installed commands.
 The bootfile retains `sysgo` and `q9sh` as startup processes, along with the
 kernel, platform, configuration, managers and drivers. If CMDS cannot be
 selected, sysgo reports it and still starts the resident shell.

@@ -39,8 +39,8 @@ view. It does not reflow text. Programs with wide tables work best maximized.
 | Keys | Action |
 | --- | --- |
 | Alt-F1 through Alt-F4 | Focus a pane. In split layouts, F1/F2 and F3/F4 select the two pairs. |
-| Clear or Home | Next window, wrapping from 4 to 1 |
-| Shift-Clear or Shift-Home | Previous window, wrapping from 1 to 4 |
+| Ctrl-Right or Clear | Next window, wrapping from 4 to 1 |
+| Ctrl-Left or Shift-Clear | Previous window, wrapping from 1 to 4 |
 | Alt-Tab or Alt-Shift-Tab | Next or previous window |
 | Alt-arrows | Move focus in the grid or switch the split pane |
 | Alt-Enter | Maximize or restore |

@@ -4,7 +4,7 @@ display 1b 32 0a 1b 33 00 0c <>/w2
 display 1b 32 0e 1b 33 00 0c <>/w3
 display 1b 32 0d 1b 33 00 0c <>/w4
 echo Window 1 - Alt-F1 <>/w1
-echo Clear or Home cycles. Shift goes back. <>/w1
+echo Ctrl-Right next, Ctrl-Left previous. <>/w1
 echo Window 2 - Alt-F2 <>/w2
 echo Window 3 - Alt-F3 <>/w3
 echo Window 4 - Alt-F4 <>/w4

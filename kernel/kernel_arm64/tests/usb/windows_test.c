@@ -33,7 +33,7 @@ static void keypress(unsigned mod, unsigned code)
 {
     uint8_t report[8] = {mod, 0, code};
     q9_usb_keyboard_report(&keyboard, &keys, report, 8, 0);
-    if (mod || code == 0x9c || code == 0xd8 || code == 0x4a)
+    if (mod || code == 0x9c || code == 0xd8)
         q9_usb_keyboard_repeat(&keyboard, &keys, 501);
     report[2] = 0;
     q9_usb_keyboard_report(&keyboard, &keys, report, 8, 502);
@@ -62,18 +62,19 @@ int main(int argc, char **argv)
     keyboard.window_keys = 1;
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
     check_size(62, 22);
-    const unsigned clear_keys[] = {0x9c, 0xd8, 0x4a};
-    for (unsigned i = 0; i < 3; ++i) {
-        unsigned key = clear_keys[i];
-        const unsigned mods[] = {2, 0, 0, 32};
-        const unsigned expected[] = {3, 0, 1, 0};
-        for (unsigned j = 0; j < 4; ++j) {
-            keypress(mods[j], key);
-            q9a_driver_dispatch(0, Q9D_POLL, 0, 0);
-            assert(focus == expected[j]);
-            for (unsigned n = 0; n < 4; ++n)
-                assert(q9a_driver_dispatch(0, Q9D_READ, 0, n) == -1);
-        }
+    const struct { unsigned mod, code, expected; } cycle[] = {
+        {2, 0x9c, 3}, {0, 0x9c, 0}, {0, 0x9c, 1}, {32, 0x9c, 0},
+        {2, 0xd8, 3}, {0, 0xd8, 0}, {0, 0xd8, 1}, {32, 0xd8, 0},
+        {1, 80, 3}, {16, 79, 0}, {1, 79, 1}, {16, 80, 0}, /* Ctrl-arrows */
+        {0, 0x4a, 0}, {2, 0x4a, 0}, /* Home and Shift-Home */
+        {4, 80, 0}, {4, 79, 1}, {4, 79, 1}, {4, 80, 0} /* Alt stays in row */
+    };
+    for (unsigned i = 0; i < sizeof cycle / sizeof cycle[0]; ++i) {
+        keypress(cycle[i].mod, cycle[i].code);
+        q9a_driver_dispatch(0, Q9D_POLL, 0, 0);
+        assert(focus == cycle[i].expected);
+        for (unsigned n = 0; n < 4; ++n)
+            assert(q9a_driver_dispatch(0, Q9D_READ, 0, n) == -1);
     }
     SEND(0, "A\033\x32");
     SEND(1, "B");

@@ -41,10 +41,14 @@ static void key(struct q9_usb_bus *s,struct q9_usb_keyboard *k,unsigned int code
 }
 static unsigned shortcut(unsigned keycode,unsigned modifiers)
 {
- /* CoCo Clear and Shift-Clear. Home substitutes on the Pi 400 keyboard.
+ /* CoCo Clear and Shift-Clear.
   * Keep these distinct from the form-feed byte used to clear the screen. */
- if(keycode==0x9c || keycode==0xd8 || keycode==0x4a)
+ if(keycode==0x9c || keycode==0xd8)
   return (modifiers&~0x22U)?0:(modifiers&0x22?WM_PREVIOUS:WM_NEXT);
+ if((modifiers&0x11) && !(modifiers&~0x11U)) {
+  if(keycode==79) return WM_NEXT;
+  if(keycode==80) return WM_PREVIOUS;
+ }
  if(!(modifiers&0x44)) return 0;
  if(keycode>=58 && keycode<=61) return WM_FIRST+keycode-58;
  switch(keycode) {

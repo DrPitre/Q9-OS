@@ -29,7 +29,7 @@ static int64_t fake(void *ctx,uint64_t op,uintptr_t a,uintptr_t b)
 {
     unsigned n=(unsigned)(uintptr_t)ctx-1;(void)b;
     if(op==Q9D_START) {starts[n]++;return ((struct q9a_driver_services *)a)->abi==Q9A_DRIVER_ABI?0:-1;}
-    if(op==Q9D_GRID && n==1) return (48<<16)|128;
+    if(op==Q9D_GRID && n==1) return a==80 ? (24<<16)|80 : (48<<16)|128;
     if(op==Q9D_BLIT && n==1) {
         const struct wm_span *s=(void *)a;
         if(b!=sizeof(*s) || s->x+s->count>128 || s->y>=48) return -1;
@@ -143,6 +143,9 @@ int test(void)
         if(dispatch(Q9A_I_OPEN,0,(void *)paths[i],0,3)!=i) return 18+i;
     }
     if(!frames || starts[0]!=2 || starts[1]!=2) return 24;
+    if(dispatch(Q9A_I_GETSTT,0,0,0,Q9A_SS_WSIZE)!=((24<<16)|80) ||
+       dispatch(Q9A_I_GETSTT,5,0,0,Q9A_SS_WSIZE)!=((24<<16)|80)) return 33;
+    event=WM_GRID;io.poll(io_state);
     if(dispatch(Q9A_I_GETSTT,5,0,0,Q9A_SS_WSIZE)!=((22<<16)|62)) return 25;
     event=WM_FIRST+3;io.poll(io_state);
     event='z';io.poll(io_state);

@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='q9-install-') as tmp:
         after=disk.read_bytes();fixture.check_fats(after);actual=files(after)
         if mode in ('normal','same-size-changed'):
             if mode=='normal':
-                assert actual['sys/startup']==b''.join(b'q9sh <>>>/'+dev+b' &\r' for dev in (b't0',b'w2',b'w3',b'w4'))
+                assert actual['sys/startup']==b'q9sh <>>>/t0 &\r'
                 for script in (here/'pi400/native/windows').glob('w*'):
                     data=actual['cmds/'+script.name]
                     assert data==script.read_bytes().replace(b'\n',b'\r') and data.endswith(b'\r')

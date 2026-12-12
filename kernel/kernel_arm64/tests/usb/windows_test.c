@@ -76,6 +76,11 @@ int main(int argc, char **argv)
     struct q9a_console_devices dev = {.input = {0, input}, .output = {0, display}};
     keyboard.window_keys = 1;
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
+    check_size(80, 24);
+    assert(layout == FULL && focus == 0 && cell_width == 12 && cell_height == 32);
+    hot(43);
+    assert(focus == 0);
+    hot(10);
     check_size(62, 22);
     check_frame(defaults[11]);
     assert(shadow[0][4].glyph == '1');

@@ -156,7 +156,7 @@ static void arrange(unsigned mode)
     layout = mode;
     for (unsigned i = 0; i < WM_COUNT; i++) {
         struct window *w = &windows[i];
-        if (mode != CUSTOM)
+        if (mode != CUSTOM && mode != FULL)
             w->hidden = 0;
         if (mode == CUSTOM) {
             place(w, w->box);
@@ -535,7 +535,12 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
         native_cols = cols;
         native_rows = rows;
         started = 1;
-        arrange(GRID);
+        screen_mode(80);
+        if (layout != FULL)
+            arrange(GRID);
+        else
+            for (unsigned i = 1; i < WM_COUNT; i++)
+                windows[i].hidden = 1;
         return 0;
     }
     if (op == Q9D_STOP)

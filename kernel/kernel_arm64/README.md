@@ -613,10 +613,10 @@ provide that hardware support:
 | `usbdev` | `driver/usb/pi400/device.c`, pinned TinyUSB | USB CDC connection to the Mac, including update transport |
 | `scpicns` | `driver/scf/scpicns` | SCF console binding the display, keyboard, and maintenance transport |
 
-The Pi uses [four text windows](pi400/native/WINDOWS.md) on HDMI. The primary
-`/term` shell is also accessible as `/w1`. The startup script opens independent
-shells on `/w2`, `/w3`, `/w4` and USB serial `/t0`. Run `wgrid` to label the
-panes, then try `w80` or `w40` for a full-screen console.
+The Pi starts one full-screen 80×24 HDMI shell on `/term` (also `/w1`).
+The startup script opens USB serial `/t0` for updates. Run `wgrid` to show
+[four text windows](pi400/native/WINDOWS.md). Start additional shells
+on demand with commands such as `q9sh <>>>/w2 &`.
 
 The loader retains its early framebuffer console for boot failures. The kernel
 keeps memory discovery, firmware mailbox access, reboot/update policy and small

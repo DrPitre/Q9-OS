@@ -1,10 +1,21 @@
 # Pi 400 text windows
 
-The Pi boots into a four-pane HDMI grid. `/term` and `/w1` open the same
-SCF terminal. The CR-terminated `/dd/SYS/startup` procedure starts shells on
-`/t0`, `/w2`, `/w3` and `/w4`. USB serial remains independent. Leave these
-shells running while testing. If a secondary shell exits, restart it from
-another prompt with, for example, `q9sh <>>>/w2 &`.
+The Pi boots to a single full-screen **80×24** HDMI shell on `/term`.
+`/w1` is an alias for that terminal. The CR-terminated `/dd/SYS/startup`
+starts only the independent USB serial shell on `/t0` for updates.
+
+To open a four-pane layout with interactive shells, run these commands
+once after boot from `/term` or USB serial.
+
+```sh
+wgrid
+q9sh <>>>/w2 &
+q9sh <>>>/w3 &
+q9sh <>>>/w4 &
+```
+
+The extra shells are optional. The demos can write to panes without
+shells. Press Alt-F1 to return to `/term` and Alt-8 for full-screen 80×24.
 
 ## Try the procedures
 
@@ -17,7 +28,7 @@ more shells.
 
 | Command | Expected HDMI result |
 | --- | --- |
-| `wgrid` | Four labeled panes in different colors. Use Alt-F1 through Alt-F4 and type in each. |
+| `wgrid` | Four labeled panes in different colors. Use Alt-F1 through Alt-F4 to select a pane. |
 | `wscroll` | 30 numbered lines scroll in the second pane. The message in the first stays in place. |
 | `whoriz` | Two full-width panes, top and bottom. |
 | `wvert` | Two full-height panes, left and right. |

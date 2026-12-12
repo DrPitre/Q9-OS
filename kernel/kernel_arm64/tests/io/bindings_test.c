@@ -151,5 +151,12 @@ int test(void)
     if(dispatch(Q9A_I_READ,1,&c,1,0)!=1 || c!='u') return 27;
     writes[2]=0;
     if(dispatch(Q9A_I_WRITE,2,"abc",3,0)!=3 || writes[2]) return 28;
+    /* After the /w2 shell exits, stdout-only redirection creates a write path. */
+    if(dispatch(Q9A_I_CLOSE,2,0,0,0)) return 29;
+    path=dispatch(Q9A_I_CREATE,0,"/w2",0x333,2);
+    if(path!=2) return 30;
+    unsigned before=frames;
+    if(dispatch(Q9A_I_WRITE,path,"mfree",5,0)!=5 || frames==before || writes[2]) return 31;
+    if(dispatch(Q9A_I_CLOSE,path,0,0,0)) return 32;
     io.exit(io_state,1);return 0;
 }

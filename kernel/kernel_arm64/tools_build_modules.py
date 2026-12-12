@@ -78,7 +78,8 @@ for name, command in programs:
     if name == 'spin': source = here/'tests/modules/spin.S'
     extra = port_flags if name in canonical else ['-I'+str(here)] if name in ('pipeman', 'platform', 'tkvirt', 'tkbcm', 'rtvirt', 'rfm', 'scf', 'scpl011', 'scpicns','dhfmgr','dhfdrv', 'ioman', 'dwio') else []
     if name == 'q9sh':
-        extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/lib'), '-DQ9SH_Q9_RUNTIME', '-DQ9SH_NO_NATIVE_MAIN', '-DQ9SH_PLATFORM_NAME="ARM64"']
+        # Native I$Create uses separate owner, group and public permission nibbles.
+        extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/lib'), '-DQ9SH_FILE_ATTR=0x333', '-DQ9SH_Q9_RUNTIME', '-DQ9SH_NO_NATIVE_MAIN', '-DQ9SH_PLATFORM_NAME="ARM64"']
     if name == 'sysgo':
         extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/common'), '-DQ9_SYSTEM_BANNER="Q9 Operating System\\r\\nARM64"']
     subprocess.run([cc, *[f for f in flags if name!='debugfp' or f!='-mgeneral-regs-only'], *extra, *(['-Wno-deprecated-non-prototype'] if name=='iso2kr' else []), '-DQ9A_COMMAND='+str(command), '-c', str(source), '-o', str(obj)], check=True)

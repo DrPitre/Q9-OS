@@ -76,7 +76,9 @@ typedef long q9sh_status_t;
 #define REDIR_ERR       4           // stderr
 #define REDIR_OUTERR    6           // stdout and stderr
 
-#define FILE_ATTR       0x1b        // attributes of created files: owner and public read/write
+#ifndef Q9SH_FILE_ATTR
+#define Q9SH_FILE_ATTR  0x1b        // legacy owner and public read/write
+#endif
 #define PARAM_MARK      0xFC        // first byte of the argument block marker
 #define PARAM_HDR       6           // marker size: mark, zero, 4-byte offset of the name
 #define CHAR_CR         13          // line end
@@ -529,13 +531,13 @@ static long open_target(Q9SH_State *st, char *name, int in, int out, char how)
             return p;
         }
     } else if (how == '-') {
-        p = q9_create(name, Q9_WRITE, FILE_ATTR);
+        p = q9_create(name, Q9_WRITE, Q9SH_FILE_ATTR);
         if (p != -(long)Q9_ERR_CEF) {
             return p;
         }
         q9_delete(name, Q9_WRITE);
     }
-    return q9_create(name, Q9_WRITE, FILE_ATTR);
+    return q9_create(name, Q9_WRITE, Q9SH_FILE_ATTR);
 }
 
 //-------------------------------------------------------------------------------------------------

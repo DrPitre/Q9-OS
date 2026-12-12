@@ -28,7 +28,7 @@ more shells.
 
 | Command | Expected HDMI result |
 | --- | --- |
-| `wgrid` | Four labeled panes in different colors. Use Alt-F1 through Alt-F4 to select a pane. |
+| `wgrid` | Four labeled panes with navy, dark green, burgundy and purple backgrounds. Use Alt-F1 through Alt-F4 to select a pane. |
 | `wscroll` | 30 numbered lines scroll in the second pane. The message in the first stays in place. |
 | `whoriz` | Two full-width panes, top and bottom. |
 | `wvert` | Two full-height panes, left and right. |

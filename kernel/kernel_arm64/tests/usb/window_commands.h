@@ -79,8 +79,19 @@ static void procedure(const char *name)
         check_size(128, 48);
     if (!strcmp(base, "wstack"))
         assert(layout == CUSTOM && focus == 2);
-    if (!strcmp(base, "wgrid"))
+    if (!strcmp(base, "wgrid")) {
+        const uint32_t bg[] = {0x000055, 0x005500, 0x550000, 0x550055};
         assert(layout == GRID && windows[3].fg == 13);
+        for (unsigned i = 0; i < 4; ++i) {
+            unsigned x = windows[i].box.x + 1, y = windows[i].box.y + 1;
+            assert(shadow[y][x].bg == bg[i]);
+            assert(pixels[(y + 3) * 16][x * 8] == bg[i]);
+            SEND(i, "\014");
+            for (unsigned r = 0; r < 24; ++r)
+                SEND(i, "row\r\n");
+            assert(shadow[y][x].bg == bg[i] && shadow[y + 21][x].bg == bg[i]);
+        }
+    }
     if (!strcmp(base, "wdev"))
         assert(layout == DEVELOPMENT);
     if (!strcmp(base, "whoriz"))

@@ -15,6 +15,7 @@
 //---------+-----+--------------------------------------------------------------------------+------
 // 26-11-26| 0.10| Initial version in Q9-OS                                                 | cla
 // 26-12-11| 0.11| q9sh_native only for 64-bit ports: no static state on x86 and ESP32      | cla
+// 26-12-12| 0.12| Allow redirection immediately after a command or argument                 | codex
 //---------+-----+--------------------------------------------------------------------------+------
 //
 // Syntax (one line):
@@ -22,6 +23,7 @@
 //   a ; b                 run one after the other
 //   a &                   run in the background, print "+pid"
 //   a ! b ! c or a | b    pipe the output of each into the next
+//   cmd>f arg>f           whitespace before redirection is optional
 //   <f >f >-f >+f         stdin; stdout create / overwrite / append
 //   >>f >>-f >>+f         stderr (same modifiers)
 //   >>>f <>f <>>>f        stdout+stderr; stdin+stdout; all three
@@ -1004,6 +1006,37 @@ static int builtin(Q9SH_State *st, char *name, char *args)
 //=================================================================================================
 
 //-------------------------------------------------------------------------------------------------
+// Function:     separate_redirections
+// Description:  Make attached redirections separate words before tokenizing a stage.
+//               Keep quoted text and operators such as <>>> together. The input
+//               fits LINE_MAX, and each supported redirect adds at most one byte.
+//-------------------------------------------------------------------------------------------------
+static void separate_redirections(char *dst, char *text)
+{
+    char *p;
+    char q;
+    long added;
+
+    q = 0;
+    added = 0;
+    for (p = text; *p != 0; p = p + 1) {
+        if (q != 0) {
+            if (*p == q) {
+                q = 0;
+            }
+        } else if (*p == '"' || *p == CHAR_QUOTE) {
+            q = *p;
+        } else if ((*p == '<' || *p == '>') && p != text && !is_space(p[-1]) &&
+                   p[-1] != '<' && p[-1] != '>' && added < MAX_REDIR) {
+            *dst++ = ' ';
+            added = added + 1;
+        }
+        *dst++ = *p;
+    }
+    *dst = 0;
+}
+
+//-------------------------------------------------------------------------------------------------
 // Function:     stage
 // Description:  Runs one command of a pipeline with its redirections.
 // Parameter:    char *text                       command with arguments and redirections
@@ -1034,9 +1067,11 @@ static long stage(Q9SH_State *st, char *text, long in, long out)
     long k;
     char *dst;
     int ex;
+    char words[LINE_MAX + MAX_REDIR];
 
     nred = 0;
-    p = skip(text);
+    separate_redirections(words, text);
+    p = skip(words);
     name = p;
     p = word(p);
     if (*name == 0) {

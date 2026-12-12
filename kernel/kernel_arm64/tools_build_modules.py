@@ -32,7 +32,7 @@ disk_programs = [('diskhello', 25), ('diskother', 26)] if os.environ.get('Q9A_LO
 if os.environ.get('Q9A_PIPE_TEST')=='1': disk_programs += [('pipecheck',-25)]
 if os.environ.get('Q9A_DEBUG_TEST')=='1': disk_programs += [('debugloop',-19),('debugguard',-20),('debugsleep',-21),('debugfp',-22)]
 if os.environ.get('Q9A_BOARD')=='pi400':
-    programs += [('update', 33),('usbstat',34),('sdinfo',35),('usbinstall',36)]
+    programs += [('update', 33),('usbstat',34),('sdinfo',35),('usbinstall',36),('display',37),('window',38),('wgfx',39)]
     programs=[('tkbcm' if name=='tkvirt' else 'scpicns' if name=='scpl011' else name,command) for name,command in programs]
 programs += disk_programs
 if os.environ.get('Q9A_DHF') == '1': programs += [('dhfmgr', -3), ('dhfdrv', -8)]
@@ -70,7 +70,7 @@ for name, command in programs:
     if name == 'q9sh': source = here.parents[1]/'cmds/q9sh/q9sh.c'
     if name == 'optcheck': source = here/'tests/modules/optcheck.c'
     if name == 'scfcheck': source = here/'tests/modules/scfcheck.c'
-    if name == 'usbinstall': source = here/'programs/usbinstall.c'
+    if name in ('usbinstall','display','window','wgfx'): source = here/'programs'/(name+'.c')
     if name == 'rfmcheck': source = here/'tests/modules/rfmcheck.c'
     if name in ('diskhello','diskother'): source = here/'tests/modules/diskhello.c'
     if name=='pipecheck': source=here/'tests/modules/pipecheck.c'
@@ -78,7 +78,8 @@ for name, command in programs:
     if name == 'spin': source = here/'tests/modules/spin.S'
     extra = port_flags if name in canonical else ['-I'+str(here)] if name in ('pipeman', 'platform', 'tkvirt', 'tkbcm', 'rtvirt', 'rfm', 'scf', 'scpl011', 'scpicns','dhfmgr','dhfdrv', 'ioman', 'dwio') else []
     if name == 'q9sh':
-        extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/lib'), '-DQ9SH_Q9_RUNTIME', '-DQ9SH_NO_NATIVE_MAIN', '-DQ9SH_PLATFORM_NAME="ARM64"']
+        # Native I$Create uses separate owner, group and public permission nibbles.
+        extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/lib'), '-DQ9SH_FILE_ATTR=0x333', '-DQ9SH_Q9_RUNTIME', '-DQ9SH_NO_NATIVE_MAIN', '-DQ9SH_PLATFORM_NAME="ARM64"']
     if name == 'sysgo':
         extra = ['-I'+str(here.parents[1]/'include'), '-I'+str(here.parents[1]/'cmds/common'), '-DQ9_SYSTEM_BANNER="Q9 Operating System\\r\\nARM64"']
     subprocess.run([cc, *[f for f in flags if name!='debugfp' or f!='-mgeneral-regs-only'], *extra, *(['-Wno-deprecated-non-prototype'] if name=='iso2kr' else []), '-DQ9A_COMMAND='+str(command), '-c', str(source), '-o', str(obj)], check=True)
@@ -166,7 +167,7 @@ for name, command in programs:
 if pi400:
     driver_env=dict(os.environ,Q9_TOOLS_ROOT=str(tools_root))
     subprocess.run([sys.executable,str(here/'tools_build_drivers.py'),str(out),cc,ld],check=True,env=driver_env)
-    programs += [('vidpi',-11),('usbhost',-12),('usbdev',-13),('sdpi',-14),('fatfm',-15),('maintpi',-16)]
+    programs += [('vidpi',-11),('usbhost',-12),('usbdev',-13),('sdpi',-14),('fatfm',-15),('maintpi',-16),('winman',-26)]
 # A descriptor is constant data, not a callable program or system initializer.
 descriptor_path = Path(os.environ.get('Q9A_TERM_CONFIG', here.parents[1]/'driver/scf/scpl011/desc/term.json'))
 descriptor = json.loads(descriptor_path.read_text())
@@ -177,6 +178,12 @@ module.write_bytes(build_descriptor(descriptor))
 programs.append((name, -7))
 serial_descriptor = None
 if pi400:
+    if descriptor['port']==1:
+        for unit in range(2,5):
+            window=dict(descriptor,name=f'w{unit}',port=unit,
+                        bindings={'input':{'module':'winman'},'output':{'module':'winman'}})
+            (folder/(window['name']+'.mod')).write_bytes(build_descriptor(window))
+            programs.append((window['name'],-7))
     serial_path = Path(os.environ.get('Q9A_T0_CONFIG', here/'pi400/native/t0.json'))
     serial_descriptor = json.loads(serial_path.read_text())
     serial_name = serial_descriptor['name']
@@ -216,7 +223,7 @@ programs.append(('init', -2))
 # The kernel payload is emitted first by the loader build. Keep the remaining
 # image layout and directory registration order in the same functional groups.
 core_order = (['platform', 'tkbcm', 'init', 'ioman', 'fatfm', 'sdpi', remote_config['name'],
-               'scf', 'vidpi', 'usbhost', 'usbdev', 'maintpi', 'scpicns', descriptor['name'],
+               'scf', 'vidpi', 'winman', 'usbhost', 'usbdev', 'maintpi', 'scpicns', descriptor['name'],
                *([serial_descriptor['name']] if serial_descriptor else []), 'pipeman',pipe_config['name'], 'sysgo', 'q9sh']
               if pi400 else ['platform', 'tkvirt', 'init', 'ioman', 'scf', 'scpl011', descriptor['name'],
                              'rfm', 'dwio', remote_config['name'], *extra_names, 'rtvirt', 'pipeman',pipe_config['name'], 'sysgo'])
@@ -228,7 +235,13 @@ if resident_profile not in ('core','all'): raise SystemExit('Q9A_RESIDENT_COMMAN
 resident_shell=os.environ.get('Q9A_RESIDENT_SHELL')=='1'
 programs=[item for item in programs if (not pi400 or item[0] not in ('rfm','dwio','rtvirt')) and item not in disk_programs and
           (resident_profile=='all' or item[0] not in disk_commands or (resident_shell and item[0]=='q9sh'))]
-stage(out, disk_commands)
+procedures = {}
+if pi400:
+    for script in sorted((here/'pi400/native/windows').glob('w*')):
+        if not re.fullmatch(r'w[a-z0-9]{1,23}',script.name) or script.name in built_names:
+            raise SystemExit('invalid or duplicate procedure: '+script.name)
+        procedures[script.name] = script.read_text(encoding='ascii').replace('\n','\r').encode('ascii')
+stage(out, disk_commands, procedures)
 if pi400:
     startup = out/'rootfs/DD/SYS/startup'
     startup.parent.mkdir(parents=True, exist_ok=True)
@@ -247,6 +260,6 @@ assembly += ['.global q9a_boot_info', 'q9a_boot_info:', '.quad 0x5141424f4f54303
 for obsolete in folder.glob('*.mod'):
     if obsolete.stem not in built_names: obsolete.unlink()
 (out/'bootmodules.S').write_text('\n'.join(assembly)+'\n')
-print(f'Built {len(programs)} ARM64 Q9 boot modules; staged {len(disk_commands)} disk commands in {out / "rootfs/DD/CMDS"}')
+print(f'Built {len(programs)} ARM64 Q9 boot modules; staged {len(disk_commands)} disk commands and {len(procedures)} procedures in {out / "rootfs/DD/CMDS"}')
 
 (out/'bootmodules.json').write_text(json.dumps([name for name, _ in programs], indent=2)+'\n')

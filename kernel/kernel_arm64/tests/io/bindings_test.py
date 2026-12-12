@@ -8,13 +8,13 @@ here=Path(__file__).resolve().parents[2]
 build=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here/'build/io-separated'
 cc=os.environ.get('Q9A_CC') or subprocess.check_output(['xcrun','--find','clang'],text=True).strip()
 flags=['--target=aarch64-none-elf','-mcpu=cortex-a72','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector',
-       '-DQ9X_MODULE_SYNC=0xff79U','-mgeneral-regs-only','-mstrict-align','-ffixed-x28','-I'+str(here),'-I'+str(here.parent/'kernel_x86')]
+       '-DQ9X_MODULE_SYNC=0xff79U','-mgeneral-regs-only','-mstrict-align','-ffixed-x28','-I'+str(here),'-I'+str(here.parent/'kernel_common')]
 with tempfile.TemporaryDirectory(prefix='q9-console-native-') as tmp:
     out=Path(tmp)
     sys.path.insert(0,str(here))
     from device_descriptor import build_descriptor
     config=json.loads((here/'pi400/native/term.json').read_text())
-    config['name']='ttyx'
+    config['name']='ttyx';config['port']=0
     for role,name in [('input','inputx'),('output','outputx'),('mirror','mirrorx'),('control','servicex')]:
         config['bindings'][role]['module']=name
     (out/'descriptor.mod').write_bytes(build_descriptor(config))
@@ -51,13 +51,14 @@ _start:
 '''+''.join('.balign 4096\n.global '+name+','+end+'\n'+name+':\n.incbin "'+str(file)+'"\n'+end+':\n' for name,end,file in [
         ('descriptor_module','descriptor_end',out/'descriptor.mod'),
         ('scf_module','scf_end',build/'modules/scf.mod'),('mux_module','mux_end',build/'modules/scpicns.mod'),
-        ('control_module','control_end',build/'modules/maintpi.mod')]))
+        ('control_module','control_end',build/'modules/maintpi.mod'),
+        *[(n+'_module',n+'_end',build/'modules'/(n+'.mod')) for n in ('winman','term','t0','w2','w3','w4')]]))
     objs=[compile(start,'start'),compile(here/'tests/io/bindings_test.c','test'),
         compile(here.parents[1]/'ioman/ioman_arm64/ioman.c','ioman',['-Dmemcpy=q9_io_copy','-Dmemset=q9_io_set']),
         compile(here.parents[1]/'ioman/ioman_68k/q9ioman.c','core'),
         compile(here.parent/'kernel_common/q9k_module.c','module'),compile(here.parent/'kernel_common/q9k_string.c','string')]
-    ld=out/'test.ld';ld.write_text('ENTRY(_start)\nSECTIONS { . = 0x40080000; .text : { *(.text.start) *(.text*) } .rodata : { *(.rodata*) } .data : { *(.data*) } .bss : { *(.bss*) } . += 0x10000; stack_top = .; }')
+    ld=out/'test.ld';ld.write_text('ENTRY(_start)\nSECTIONS { . = 0x40080000; .text : { *(.text.start) *(.text*) } .rodata : { *(.rodata*) } .data : { *(.data*) } .bss : { *(.bss*) } . = ALIGN(16); . += 0x10000; stack_top = .; }')
     subprocess.run(['ld.lld','-m','aarch64elf','-T',str(ld),'-o',str(out/'test.elf'),*objs],check=True)
     subprocess.run(['qemu-system-aarch64','-M','virt','-cpu','cortex-a72','-m','128M','-display','none','-serial','null','-monitor','none',
         '-semihosting-config','enable=on,target=native','-kernel',str(out/'test.elf')],check=True,timeout=30)
-print('Descriptor-bound console input/output/mirror, maintenance module, DMA limit and x28 preservation passed')
+print('Packaged winman, /w1 alias, keyboard focus, serial isolation, maintenance and x28 checks passed')

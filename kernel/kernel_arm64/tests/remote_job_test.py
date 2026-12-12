@@ -54,7 +54,7 @@ int main(void) {
     assert(!remote_named(&s,"/h2/x") && !remote_named(&s,"/h10"));
     assert(!drive_path(r,"/h1/CMDS/x",own) && !strcmp(own,"/dd/CMDS/x"));
     assert(!drive_path(r,"/h1",own) && !strcmp(own,"/dd"));
-    assert(remote_of(&s,&s.remotes[1].backend)==&s.remotes[1] && !remote_of(&s,&s.term_backend));
+    assert(remote_of(&s,&s.remotes[1].backend)==&s.remotes[1] && !remote_of(&s,&s.consoles[0].backend));
     /* A request goes to the state block of its own drive and is remembered with it. */
     assert(remote_job(&s.remotes[1],Q9R_SEEK,3,0,0,0,0,0,0,0) && submitted_to==&drive_state[1]);
     assert(p.pending_device==&s.remotes[1]);

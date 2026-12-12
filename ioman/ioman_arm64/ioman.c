@@ -14,7 +14,7 @@ void *memcpy(void *destination, const void *source, size_t count)
 void *memset(void *destination, int value, size_t count)
 { unsigned char *d = destination; while (count--) *d++ = (unsigned char)value; return destination; }
 #define PATHS 64
-#define CONSOLES 2
+#define CONSOLES 5
 struct path_name { uint32_t references,length;char text[]; };
 struct remote_device;
 struct state;
@@ -24,7 +24,7 @@ struct console_device {
     struct q9a_char_ops chars;
     void *driver_state,*manager_state;
     size_t driver_size;
-    char name[33];
+    char name[33],alias[33];
     unsigned int mode,attached;
     unsigned char used[PATHS];
 };
@@ -83,6 +83,7 @@ static Q9IOMAN_Status status(struct state *s, int n)
     s->error = n; return Q9IOMAN_E_INVALID_ARGUMENT;
 }
 static int attach_device(struct state *,const char *);
+static int same_text(const char *,const char *);
 #include "native_devices.h"
 #include "console_paths.h"
 

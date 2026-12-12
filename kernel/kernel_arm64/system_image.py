@@ -6,10 +6,12 @@ import sys
 
 DISK_COMMANDS = ('q9sh', 'version', 'uptime', 'echo', 'sleep', 'dir', 'pwd', 'dump', 'ident', 'tmode', 'del', 'load', 'link', 'unlink', 'makdir', 'deldir', 'date', 'mfree', 'mdir', 'procs', 'fault', 'reboot', 'halt', 'probe', 'spin')
 
-PI_DISK_COMMANDS = DISK_COMMANDS + ('update', 'usbstat', 'sdinfo', 'usbinstall')
+PI_DISK_COMMANDS = DISK_COMMANDS + ('update', 'usbstat', 'sdinfo', 'usbinstall', 'display', 'window', 'wgfx')
 
 
-def stage(build, names=DISK_COMMANDS):
+def stage(build, names=DISK_COMMANDS, procedures=None):
+    procedures = procedures or {}
+    names = tuple(names) + tuple(procedures)
     build = Path(build)
     image = build / 'rootfs'
     commands = image / 'DD/CMDS'
@@ -19,7 +21,10 @@ def stage(build, names=DISK_COMMANDS):
         for name in set(json.loads(previous.read_text())) - set(names):
             (commands / name).unlink(missing_ok=True)
     for name in names:
-        shutil.copyfile(build / 'modules' / (name + '.mod'), commands / name)
+        if name in procedures:
+            (commands / name).write_bytes(procedures[name])
+        else:
+            shutil.copyfile(build / 'modules' / (name + '.mod'), commands / name)
         (commands / name).chmod(0o755)
     shutil.copyfile(build / 'modules/init.mod', image / 'DD/init.mod')
     (image / 'commands.json').write_text(json.dumps(list(names), indent=2) + '\n')

@@ -1,9 +1,12 @@
 /* Pi SCF console: the driver interprets /term's auxiliary module bindings. */
 #include "io.h"
+#include "abi.h"
 #include "descriptor.h"
 struct state {
     struct q9a_console_devices devices;
-    struct q9a_driver_instance control;
+    struct q9a_driver_instance control,winman,physical;
+    unsigned window;
+    uint64_t blink_period;
     void *context;
     int (*quiesce)(void *,const struct q9a_driver_instance *,size_t);
     unsigned attempted;
@@ -14,29 +17,47 @@ void *memcpy(void *dst,const void *src,size_t n)
 static int read_byte(void *ctx)
 {
     struct state *s=ctx;
+    if(s->window) return (int)q9a_driver_call(&s->winman,Q9D_READ,0,s->window-1);
     const struct q9a_driver_instance *input=s->devices.input.entry?&s->devices.input:&s->devices.mirror;
     return (int)q9a_driver_call(input,Q9D_READ,0,0);
 }
 static void write_byte(void *ctx,unsigned char c)
 {
     struct state *s=ctx;
+    if(s->window) {q9a_driver_call(&s->winman,Q9D_WRITE,c,s->window-1);return;}
     const struct q9a_driver_instance *output=s->devices.output.entry?&s->devices.output:&s->devices.mirror;
     (void)q9a_driver_call(output,Q9D_WRITE,c,0);
 }
+static void write_span(void *ctx,const unsigned char *bytes,unsigned int count)
+{
+    struct state *s=ctx;
+    struct q9a_output_span span={bytes,count};
+    q9a_driver_call(&s->winman,Q9D_WRITE_SPAN,(uintptr_t)&span,s->window-1);
+}
 static int control(void *ctx,uint32_t operation)
-{ struct state *s=ctx;return (int)q9a_driver_call(&s->control,Q9D_CONTROL,operation,0); }
+{
+    struct state *s=ctx;
+    if(operation==Q9A_CONSOLE_POLL) {
+        if(s->window!=1) return 0;
+        uint64_t now;
+        __asm__ volatile("mrs %0,cntpct_el0":"=r"(now));
+        return (int)q9a_driver_call(&s->winman,Q9D_POLL,(now/s->blink_period)&1,0);
+    }
+    if(operation==Q9A_SS_WSIZE)
+        return s->window?(int)q9a_driver_call(&s->winman,Q9D_GRID,0,s->window-1):-208;
+    return (int)q9a_driver_call(&s->control,Q9D_CONTROL,operation,0);
+}
 static int quiesce(void *ctx)
 {
     struct state *s=ctx;
     /* Preserve the update transport and diagnostics until the final handoff. */
-    struct q9a_driver_instance keep[]={s->control,s->devices.output,s->devices.mirror};
+    struct q9a_driver_instance keep[]={s->control,s->devices.output,s->devices.mirror,s->physical};
     return s->quiesce(s->context,keep,sizeof(keep)/sizeof(keep[0]));
 }
 int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config,
                    struct q9a_char_ops *ops,const struct q9a_device_environment *environment)
 {
-    (void)config;
-    if(size<sizeof(struct state) || !environment || !environment->descriptor ||
+    if(!config || size<sizeof(struct state) || !environment || !environment->descriptor ||
        !environment->acquire || !environment->quiesce) return -225;
     struct state *s=ctx;
     /* A failed hardware start may leave DMA active; don't start it twice. */
@@ -48,9 +69,18 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
        (!descriptor.bindings[Q9_BIND_OUTPUT].module[0] && !descriptor.bindings[Q9_BIND_MIRROR].module[0])) return -225;
     s->attempted=1;s->context=environment->context;s->quiesce=environment->quiesce;
     s->devices.magic=Q9A_CONSOLE_DEVICES_MAGIC;
+    /* Port zero is an ordinary byte console (including /t0). Only the
+       primary window starts physical hardware and maintenance services. */
+    if(config->port>4) return -225;
+    s->window=(unsigned)config->port;
+    if(s->window) {
+        const char *manager=s->window==1?"winman":descriptor.bindings[Q9_BIND_OUTPUT].module;
+        int error=environment->acquire(s->context,manager,14,0,&s->winman);
+        if(error) return error;
+    }
     const unsigned roles[]={Q9_BIND_OUTPUT,Q9_BIND_INPUT,Q9_BIND_MIRROR,Q9_BIND_CONTROL};
     struct q9a_driver_instance *instances[]={&s->devices.output,&s->devices.input,&s->devices.mirror,&s->control};
-    for(unsigned i=0;i<4;i++) {
+    for(unsigned i=0;s->window<=1 && i<4;i++) {
         const struct q9a_device_binding *binding=&descriptor.bindings[roles[i]];
         if(!binding->module[0]) continue;
         int error=environment->acquire(s->context,binding->module,14,binding->ceiling,instances[i]);
@@ -60,10 +90,21 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
             if(instances[j]->entry==instances[i]->entry && instances[j]->data==instances[i]->data) break;
         if(j<i) { if(i==3) return -225;continue; }
         if(i==3) {
+            if(s->window) {
+                error=(int)q9a_driver_call(&s->winman,Q9D_START,(uintptr_t)&s->devices,sizeof(s->devices));
+                if(error) return error;
+                /* Maintenance output follows the primary text window. */
+                s->physical=s->devices.output;s->devices.output=s->winman;
+                uint64_t hz;
+                __asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
+                s->blink_period=hz/2+1;
+                if(environment->alias) memcpy(environment->alias,"/w1",4);
+            }
             struct q9a_control_config control_config={environment->boot_context,s->devices,s,quiesce};
             error=(int)q9a_driver_call(instances[i],Q9D_START,(uintptr_t)&control_config,sizeof(control_config));
         } else error=(int)q9a_driver_call(instances[i],Q9D_START,(uintptr_t)&environment->services,0);
         if(error) return error;
     }
-    *ops=(struct q9a_char_ops){Q9A_IO_ABI,ctx,read_byte,write_byte,control};return 0;
+    if(s->window && q9a_driver_call(&s->winman,Q9D_GRID,0,s->window-1)<=0) return -205;
+    *ops=(struct q9a_char_ops){Q9A_IO_ABI,ctx,read_byte,write_byte,control,s->window?write_span:0};return 0;
 }

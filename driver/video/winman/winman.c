@@ -75,12 +75,14 @@ static void paint(unsigned id, unsigned y, unsigned left, unsigned right)
     unsigned color = id == focus ? w->border : 8;
     for (unsigned x = left; x < right; x++) {
         if (inset() && (!x || x == b.w - 1 || !y || y == b.h - 1)) {
-            unsigned char c = (x == 0 || x == b.w - 1) ? '|' : '-';
-            if ((!y || y == b.h - 1) && (!x || x == b.w - 1))
-                c = '+';
-            if (!y && x > 0 && x < 6 && x + 1 < b.w)
-                c = x == 4 ? '1' + id : "  /w  "[x];
-            line[x] = (struct wm_cell){c, color, 0};
+            unsigned edges = 0;
+            if (!y || y == b.h - 1)
+                edges |= (x ? WM_LINE_W : 0) | (x + 1 < b.w ? WM_LINE_E : 0);
+            if (!x || x == b.w - 1)
+                edges |= (y ? WM_LINE_N : 0) | (y + 1 < b.h ? WM_LINE_S : 0);
+            line[x] = (struct wm_cell){' ', color, edges};
+            if (!y && b.w >= 7 && x > 0 && x < 6)
+                line[x] = (struct wm_cell){x == 4 ? '1' + id : "  /w  "[x], color, 0};
         } else {
             line[x] = w->text[y - inset()][x - inset()];
             if (blink_off && (line[x].style & WM_BLINK))

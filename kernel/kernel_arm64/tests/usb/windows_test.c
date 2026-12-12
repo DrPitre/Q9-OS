@@ -53,6 +53,21 @@ static void check_size(unsigned w, unsigned h)
 {
     assert(q9a_driver_dispatch(0, Q9D_GRID, 0, focus) == (int64_t)(w + (h << 16)));
 }
+/* Inspect the 64x24 upper-left pane, excluding its title and text. */
+static void check_frame(uint32_t color)
+{
+    for (unsigned y = 0; y < 384; ++y) {
+        for (unsigned x = 0; x < 512; ++x) {
+            if (y < 16 && x >= 8 && x < 48)
+                continue;
+            if (x >= 8 && x < 504 && y >= 16 && y < 368)
+                continue;
+            int horizontal = (y == 6 || y == 7 || y == 374 || y == 375) && x >= 3 && x <= 508;
+            int vertical = (x == 3 || x == 4 || x == 507 || x == 508) && y >= 6 && y <= 375;
+            assert(pixels[y][x] == (horizontal || vertical ? color : 0));
+        }
+    }
+}
 #include "window_commands.h"
 int main(int argc, char **argv)
 {
@@ -62,6 +77,8 @@ int main(int argc, char **argv)
     keyboard.window_keys = 1;
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
     check_size(62, 22);
+    check_frame(defaults[11]);
+    assert(shadow[0][4].glyph == '1');
     const struct { unsigned mod, code, expected; } cycle[] = {
         {2, 0x9c, 3}, {0, 0x9c, 0}, {0, 0x9c, 1}, {32, 0x9c, 0},
         {2, 0xd8, 3}, {0, 0xd8, 0}, {0, 0xd8, 1}, {32, 0xd8, 0},
@@ -73,6 +90,7 @@ int main(int argc, char **argv)
         keypress(cycle[i].mod, cycle[i].code);
         q9a_driver_dispatch(0, Q9D_POLL, 0, 0);
         assert(focus == cycle[i].expected);
+        check_frame(defaults[focus == 0 ? 11 : 8]);
         for (unsigned n = 0; n < 4; ++n)
             assert(q9a_driver_dispatch(0, Q9D_READ, 0, n) == -1);
     }

@@ -13,6 +13,8 @@ struct wm_span {
     const uint32_t *palette;
 };
 enum { WM_UNDERLINE = 1, WM_CURSOR = 2, WM_BLINK = 4 };
+/* Border segments connect the center of a cell to its edges. */
+enum { WM_LINE_N = 8, WM_LINE_S = 16, WM_LINE_W = 32, WM_LINE_E = 64 };
 /* Keyboard events above the byte range cannot collide with SCF input. */
 enum {
     WM_FIRST = 256,

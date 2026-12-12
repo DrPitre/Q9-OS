@@ -37,6 +37,20 @@ static int64_t grid(unsigned columns)
 }
 static unsigned mask(struct drawn c, unsigned y)
 {
+    /* At 8x16, use two pixels in both axes. Overlap at the elbow so
+     * corners join without extending beyond the outside of the frame. */
+    if (c.style & (WM_LINE_N | WM_LINE_S | WM_LINE_W | WM_LINE_E)) {
+        unsigned bits = 0;
+        if ((y <= 3 && (c.style & WM_LINE_N)) || (y >= 3 && (c.style & WM_LINE_S)))
+            bits = 0x18;
+        if (y == 3) {
+            if (c.style & WM_LINE_W)
+                bits |= 0x1f;
+            if (c.style & WM_LINE_E)
+                bits |= 0xf8;
+        }
+        return bits;
+    }
     unsigned bits = (unsigned char)font8x8_basic[c.glyph][y];
     if (y == 7 && (c.style & WM_UNDERLINE))
         bits = 255;

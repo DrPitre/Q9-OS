@@ -68,7 +68,19 @@ with tempfile.TemporaryDirectory(prefix='q9-install-') as tmp:
         str(here/'tests/install/install_test.c'),str(here/'programs/usbinstall.c'),
         str(root/'fileman/fatfm/fatfm.c'),str(root/'fileman/fatfm/vendor/ff.c'),
         str(root/'fileman/fatfm/vendor/ffunicode.c'),'-o',str(exe)],check=True,env=env)
-    for mode in ('normal','unchanged','same-size-changed','boot-handoff','crc-error','disk-error','commit-error','truncated','bad-name'):
+    bad_names = {'bad-name':'CMDS/../bad', 'bad-subdir':'GAMES/sub/file.z3',
+                 'bad-type':'GAMES/test.cmd', 'bad-path':'GAMES/../test.z3',
+                 'bad-empty':'GAMES/.z3', 'bad-long':'GAMES/'+'a'*25+'.z3'}
+    bad_names.update({'font-path':'SYS/FONTS/../a.fnt','font-empty':'SYS/FONTS/.fnt',
+                      'font-type':'SYS/FONTS/font.cmd','font-long':'SYS/FONTS/'+'x'*25+'.fnt'})
+    bad_names.update({'old-startup':'SYS/startup','agi-empty':'GAMES/.agi','agi-path':'GAMES/../bad.agi',
+                      'agi-long':'GAMES/'+'a'*25+'.agi'})
+    bad_names.update({'script-subdir':'SCRIPTS/sub/file','script-traversal':'SCRIPTS/../bad',
+                      'script-empty':'SCRIPTS/','script-long':'SCRIPTS/'+'a'*25})
+    oversize={'large-agi':'00200001 00000000 GAMES/test.agi',
+              'large-z3':'00100001 00000000 GAMES/test.z3',
+              'large-cmd':'00100001 00000000 CMDS/test'}
+    for mode in ('normal','games','unchanged','same-size-changed','boot-handoff','crc-error','disk-error','commit-error','truncated',*bad_names,*oversize):
         disk.write_bytes(seed())
         p=subprocess.Popen([str(exe),str(disk),mode],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         link=Pipe(p)
@@ -79,6 +91,11 @@ with tempfile.TemporaryDirectory(prefix='q9-install-') as tmp:
                     assert f'Uploading {name}: 0%' in messages
                     assert f'Uploading {name}: 100%' in messages
                     assert messages.index(f'Uploading {name}: 100%')<messages.index(f'Installed {name}')
+            elif mode=='games':
+                items=[('GAMES/raakatu.z3',b'\x03'+bytes(22527)),('GAMES/beacon.z3',b'\x03'+bytes(2559))]
+                items.append(('GAMES/bayou.agi',b'Q9AGI'+bytes(0x1b0000)))
+                items.append(('SCRIPTS/countchocula',b'display 0c\r'))
+                assert install(link,items+items,progress=lambda s:None)==len(items)
             elif mode=='unchanged':
                 messages=[]
                 assert install(link,[('q9boot',old)],package(bytes.fromhex('df4f03d5')+bytes(60)),progress=messages.append)==0
@@ -99,8 +116,10 @@ with tempfile.TemporaryDirectory(prefix='q9-install-') as tmp:
                 else:raise AssertionError('failure not reported')
             else:
                 link.write(b'HELLO\r');link.expect(b'Q9INSTALL READY 4')
-                if mode=='bad-name':
-                    link.write(b'FILE 00000001 00000000 CMDS/../bad\r')
+                if mode in oversize:
+                    link.write(f'FILE {oversize[mode]}\r'.encode())
+                elif mode in bad_names:
+                    link.write(f'FILE 00000001 00000000 {bad_names[mode]}\r'.encode())
                 else:
                     link.write(b'FILE 00000004 00000000 q9boot\r');link.expect(b'Q9INSTALL SEND')
                     if mode=='crc-error':
@@ -111,20 +130,34 @@ with tempfile.TemporaryDirectory(prefix='q9-install-') as tmp:
                     else:raise AssertionError('invalid input accepted')
         finally:
             p.stdin.close();code=p.wait(timeout=20);errors=p.stderr.read().decode()
-        assert code==(0 if mode in ('normal','unchanged','same-size-changed','boot-handoff') else 1),(mode,code,errors)
+        assert code==(0 if mode in ('games','normal','unchanged','same-size-changed','boot-handoff') else 1),(mode,code,errors)
         after=disk.read_bytes();fixture.check_fats(after);actual=files(after)
         if mode in ('normal','same-size-changed'):
             if mode=='normal':
-                assert actual['sys/startup']==b'q9sh <>>>/t0 &\r'
+                for font in (root/'driver/video/winman/fonts').glob('*.fnt'):
+                    assert actual['sys/fonts/'+font.name]==font.read_bytes()
+                    group = {'console':'c8', 'jet':'c9', 'plex':'ca', 'vt323':'cb'}[font.stem]
+                    assert len(font.read_bytes()) == 81953
+                    assert actual['scripts/f'+font.stem] == (
+                        f'merge /dd/SYS/FONTS/{font.name}\rdisplay 1b 3a {group} 00\r').encode()
+                arrow=actual['sys/cursors/arrow.cur']
+                assert arrow[:11]==struct.pack('>5B3H',27,0x2b,204,1,0x86,16,24,96) and len(arrow)==107
+                resize=actual['sys/cursors/resize.cur']
+                assert resize[:11]==struct.pack('>5B3H',27,0x2b,204,2,0x86,16,16,64) and len(resize)==75
+                assert len(actual['sys/cursors/edges.cur'])==225
+                assert 'sys/startup' not in actual
+                assert actual['startup']==b'merge /dd/SYS/FONTS/console.fnt >/term\rmerge /dd/SYS/CURSORS/arrow.cur >/term\rmerge /dd/SYS/CURSORS/resize.cur >/term\rmerge /dd/SYS/CURSORS/edges.cur >/term\rq9sh <>>>/t0 &\r'
                 for script in (here/'pi400/native/windows').glob('w*'):
-                    data=actual['cmds/'+script.name]
+                    data=actual['scripts/'+script.name]
                     assert data==script.read_bytes().replace(b'\n',b'\r') and data.endswith(b'\r')
             for name,data in items:assert actual[name.lower()]==data,name
             assert actual['q9boot.old']==old
+        elif mode=='games':
+            assert actual=={'q9boot':old, **{name.lower():data for name,data in items}}
         elif mode=='boot-handoff':
             assert actual['q9boot']==b'new boot bytes'
         else:
             assert actual['q9boot']==old,(mode,actual.keys())
-            if mode in ('unchanged','crc-error','truncated','bad-name'):assert after==seed()
+            if mode in ('unchanged','crc-error','truncated',*bad_names):assert after==seed()
         print('PASS',mode)
 print('USB SD installer protocol, FAT writes/readback, backups and failure handling passed')

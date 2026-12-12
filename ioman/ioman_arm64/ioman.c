@@ -6,6 +6,7 @@
 #include "descriptor.h"
 #include "module_native.h"
 #include "fatfm.h"
+#include "../../manager/sound/audio.h"
 #include "../../manager/pipe/pipe_common/pipe.h"
 #include "../ioman_68k/q9ioman.h"
 /* Freestanding compiler helper for native-width structure copies. */
@@ -14,14 +15,23 @@ void *memcpy(void *destination, const void *source, size_t count)
 void *memset(void *destination, int value, size_t count)
 { unsigned char *d = destination; while (count--) *d++ = (unsigned char)value; return destination; }
 #define PATHS 64
-#define CONSOLES 5
+#define CONSOLES 25
 struct path_name { uint32_t references,length;char text[]; };
 struct remote_device;
 struct state;
+struct console_binding {
+    struct q9a_module_view descriptor,manager,driver;
+    struct q9a_file_ops ops;
+    void (*terminate)(void *);
+    unsigned paths,holds,handle;
+};
 struct console_device {
+    struct console_binding *binding;
     struct state *owner;
     Q9IOMAN_BackendOps backend;
     struct q9a_char_ops chars;
+    q9a_session_hook session;
+    unsigned gain;
     void *driver_state,*manager_state;
     size_t driver_size;
     char name[33],alias[33];
@@ -30,6 +40,8 @@ struct console_device {
 };
 struct process_paths {
     struct q9_pipe_job *pipe_pending;
+    unsigned terminal;
+    uint64_t born;
     uint32_t pid;uint16_t paths[32];struct path_name *directories[2];
     struct q9a_rfm_job *pending;struct remote_device *pending_device;
     uint16_t chdir_system;struct path_name *chdir_name;uint64_t chdir_token;
@@ -51,12 +63,15 @@ struct remote_device {
 struct state {
     Q9IOMAN_Manager manager;
     Q9IOMAN_Path paths[PATHS];
+    Q9IOMAN_BackendOps sound_backend;
+    struct q9a_driver_instance sound;
+    char sound_name[33];
     Q9IOMAN_BackendOps pipe_backend;
     struct q9_pipe_ops pipe;void *pipe_state;
     char pipe_name[33];unsigned int pipe_attached;
     struct q9a_io_dependencies deps;
     struct process_paths *caller;
-    uint64_t token;unsigned int exiting;
+    uint64_t births, token;unsigned int exiting;
     struct process_paths **processes;
     unsigned int process_capacity;
     uint32_t references[PATHS + 1];
@@ -66,14 +81,14 @@ struct state {
     unsigned int opening_mode;
     uint32_t create_permissions, create_size;
     struct console_device consoles[CONSOLES];
-    unsigned int console_count;
+    unsigned int console_count,next_handle;
     unsigned int remote_count;
     struct remote_device remotes[Q9A_REMOTE_DEVICES];
     /* Further device names of an attached drive: a descriptor with the same manager, driver
        and port names the same hardware, so it shares the drive instead of a second attachment. */
     struct { char name[33]; struct remote_device *device; } aliases[Q9A_REMOTE_DEVICES];
     struct q9a_driver_instance block,local_fileman;
-    struct {struct q9a_module_view module;struct q9a_native_allocation storage;unsigned failed,type;} native[8];
+    struct {struct q9a_module_view module;struct q9a_native_allocation storage;unsigned failed,type;} native[12];
     unsigned native_count;
 };
 _Static_assert(sizeof(struct state) <= Q9A_IO_STATE_SIZE, "IOMan state capacity");
@@ -84,7 +99,9 @@ static Q9IOMAN_Status status(struct state *s, int n)
 }
 static int attach_device(struct state *,const char *);
 static int same_text(const char *,const char *);
+static struct console_device *console_named(struct state *,const char *);
 #include "native_devices.h"
+#include "sound_paths.h"
 #include "console_paths.h"
 
 #include "remote_jobs.h"
@@ -93,6 +110,8 @@ static int same_text(const char *,const char *);
 
 #include "process_paths.h"
 
+static int attach_for_open(struct state *,const char *,char *,int scf_only);
+static int64_t device_reference(struct state *,const struct q9a_io_request *);
 #include "path_services.h"
 
 #include "device_attach.h"

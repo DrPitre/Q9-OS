@@ -17,17 +17,23 @@ static struct result call(unsigned op, uintptr_t a, uintptr_t b)
 {
     if (op == Q9A_I_OPEN) {
         const char *name = (void *)a;
-        assert(!strncmp(name, "/w", 2) && name[2] >= '1' && name[2] <= '4');
-        return (struct result){3 + name[2] - '1'};
+        unsigned unit;
+        assert(sscanf(name, "/w%u", &unit)==1 && unit && unit <= WM_COUNT);
+        return (struct result){2 + unit};
     }
-    assert(op == Q9A_I_GETSTT && b == Q9A_SS_WSIZE && a >= 3 && a <= 6);
+    assert(op == Q9A_I_GETSTT && b == Q9A_SS_WSIZE && a >= 3 && a <= 2 + WM_COUNT);
     return (struct result){q9a_driver_dispatch(0, Q9D_GRID, 0, a - 3)};
 }
 static struct result call3(unsigned op, unsigned path, uintptr_t data, unsigned length)
 {
-    assert(op == Q9A_I_WRITE && (path == 1 || (path >= 3 && path <= 6)));
+    assert(op == Q9A_I_WRITE && (path == 1 || (path >= 3 && path <= 2 + WM_COUNT)));
     send(path == 1 ? target : path - 3, (void *)data, length);
     return (struct result){length};
+}
+static struct result call4(unsigned op, unsigned path, unsigned code, uintptr_t data, unsigned length)
+{
+    assert(op == Q9A_I_GETSTT && path >= 3 && path <= 2 + WM_COUNT && code == Q9A_SS_MOUSE);
+    return (struct result){q9a_driver_dispatch(0, Q9D_MOUSE, data, length)};
 }
 #define q9a_program window_command
 #include "../../programs/window.c"
@@ -52,10 +58,12 @@ static void procedure(const char *name)
         char *redir = strstr(line, " <>/w");
         target = 0;
         if (redir) {
-            assert(redir[5] >= '1' && redir[5] <= '4' && !redir[6]);
-            target = redir[5] - '1';
+            /* The packaged IOMan test covers concurrent wildcard opens. */
+            assert(!redir[5] || (redir[5] >= '1' && redir[5] <= '4' && !redir[6]));
+            target = redir[5] ? redir[5] - '1' : 1;
             *redir = 0;
         }
+        if (!strncmp(line, "iniz -k ", 8)) continue; /* covered by bindings_test */
         if (!strncmp(line, "window ", 7))
             assert(!window_command(line + 7));
         else if (!strncmp(line, "display ", 8))
@@ -71,6 +79,42 @@ static void procedure(const char *name)
     for (unsigned i = 0; i < 4; i++)
         assert(!windows[i].prefix);
     const char *base = strrchr(name, '/') + 1;
+    if (!strcmp(base, "wlayer")) {
+        assert(windows[0].depth == 1 && surfaces[0].front[96*WM_WIDTH+160] == 5);
+        SEND(0, "\033\043");
+        assert(!windows[0].depth && surfaces[0].front[96*WM_WIDTH+160] == 11);
+    }
+    if (!strcmp(base, "wplot")) {
+        assert(windows[0].screen == 8 && surfaces[0].front[8*WM_WIDTH+8] == 11);
+        assert(surfaces[0].front[112*WM_WIDTH+160] == (14 ^ 15));
+    }
+    if (!strcmp(base, "wprotect"))
+        assert(windows[1].box.x == 64 && windows[1].box.y == 0 && !windows[0].protect);
+    if (!strcmp(base, "wcheck")) {
+        assert(windows[0].text[1][0].style & WM_BOLD);
+        assert(windows[0].text[2][0].style & WM_UNDERLINE);
+        assert(windows[1].text[4][4].glyph == ' ' && !windows[1].depth);
+        for (unsigned i = 0; i < 3; i++)
+            assert(windows[2].text[1+2*i][8*i].glyph == 'C');
+        assert(surfaces[3].front[100*WM_WIDTH+160] == 14 && !lookup(0x4501));
+    }
+    if (!strcmp(base, "wdefault")) {
+        for (unsigned i = 1; i < 4; i++) {
+            assert(windows[i].box.x == (i&1 ? 64 : 0) && windows[i].box.y == (i&2 ? 24 : 0));
+            assert(windows[i].text[0][0].glyph == 'R' && !windows[i].bg && !surfaces[i].mode);
+        }
+    }
+    if (!strcmp(base, "wover")) {
+        assert(!windows[0].depth && windows[0].text[6][6].glyph == 'W');
+        assert(windows[0].text[6][5].attr == 0x1f && windows[0].text[6][6].attr == 0x5f);
+    }
+    if (!strcmp(base, "wdraw")) {
+        for (unsigned i = 0; i < 3; i++)
+            assert(surfaces[3].front[(32+i*32)*WM_WIDTH+32+i*96] == 15);
+        assert(!lookup(0x4502));
+    }
+    if (!strcmp(base, "wwild"))
+        assert(windows[1].text[0][0].glyph == 'F' && windows[1].text[1][0].glyph == 'R');
     if (!strcmp(base, "w40"))
         check_size(40, 24);
     if (!strcmp(base, "w80") || !strcmp(base, "wcolors"))

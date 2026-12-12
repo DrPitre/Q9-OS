@@ -276,12 +276,14 @@ Results are returned in x0, with negative Q9 error codes on failure.
 
 | Service | Number | Arguments | Result |
 |---|---|---|---|
+| I$Attach | 0x80 | x0 device name, x1 mode | opaque SCF attachment token |
+| I$Detach | 0x81 | x0 attachment token | 0 |
 | I$Dup | 0x82 | x0 process path | new process path |
 | I$Create | 0x83 | x0 NUL-terminated pathname, x1 mode, x2 permissions, x3 size (u32) | process path; existing files truncated unless EXCL/APPEND |
 | I$Delete | 0x87 | x0 NUL-terminated pathname, x1 mode (data or execution 0x04; directory 0x80) | zero or negative error |
 | I$MakDir | 0x85 | x0 pathname, x1 mode (data/execute selection), x2 permissions, x3 size (u32) | zero; no caller path allocated |
 | I$Open | 0x84 | x0 NUL-terminated pathname, x1 mode | process path |
-| I$ChgDir | 0x86 | x0 pathname, x1 0=data or 4=execution | zero |
+| I$ChgDir | 0x86 | x0 pathname, x1 access mode (0–3=data, 4–7=execution) | zero |
 | I$Seek | 0x88 | x0 path, x1 absolute position | zero |
 | I$Read | 0x89 | x0 path, x1 buffer, x2 count | bytes read; -211 at EOF (zero-length requests return zero) |
 | I$Write | 0x8a | x0 path, x1 buffer, x2 count | bytes written |
@@ -429,7 +431,10 @@ by value at fork. The kernel seeds both initial directories from the validated
 so console-only boot does not need a running remote server. Ordinary relative
 I$Open uses the data directory; mode flag 0x04 selects the execution directory and
 is removed before backend dispatch. Absolute names select their own device.
-I$ChgDir (0x86) takes x0 pathname, x1 0 (data) or 4 (execution). It resolves,
+I$ChgDir (0x86) takes x0 pathname and x1 access mode. The execution bit (4)
+selects the execution directory. Otherwise the call changes the data directory.
+Read and write bits are accepted, including Q9_UPDATE (3) from the shell.
+Other bits return error 203. The call resolves,
 opens the target as a directory, and closes that validation path before
 committing; failure leaves the old directory unchanged. No local path slot is
 consumed by a successful change. The lexical normalizer supports dot and
@@ -1245,7 +1250,124 @@ blocking SVC completion, unchanged shared text, another instance of the same
 module, target ownership, rejected ranges/register edits, pending signals,
 fault inspection, pause/continue, and debugger-death cleanup.
 
-### Batched console output (native I/O ABI 18)
+### System path reports
+
+`Q9A_PATH_REPORT` (0xFA) takes a number in x0, a writable
+`struct q9a_path_info` in x1, a query in x2 and an owner cursor in x3.
+A positive return gives the system path number, zero ends enumeration
+and a negative result reports an OS error. Only positive results fill
+the record. Use zero for x3 except when paging through owners.
+
+| Query | Input number | Result |
+| --- | --- | --- |
+| Q9A_PATH_NEXT | Previous system path, initially zero | Next open system path |
+| Q9A_PATH_LOCAL | Local path in the calling process | Corresponding system path |
+| Q9A_PATH_DETAIL | Open system path | Next PID greater than x3, its local path bit mask and program name, plus SCF options when applicable |
+
+The reference count includes inherited and duplicated paths. Each
+record is sampled during one call. A released system path number can be
+reused. Reports do not pin a path or copy process buffers, input data or
+kernel addresses. A stale number can return error 201.
+
+### Device enumeration
+
+`Q9A_DEVICE` (0xF9) takes a directory cursor in x0 and a writable
+`struct q9a_device_info` in x1. Start at zero. A positive return value
+is the next cursor and supplies one descriptor record. Zero means end
+of enumeration. A negative result reports an OS error. Each call samples
+one entry. The directory may change between calls.
+
+IOMan reads the descriptor names and counts system paths routed to the
+device, references to those paths, and explicit attachments. A registered
+backend sets active even with no open paths. Selector descriptors are
+marked separately. Enumeration does not open devices, allocate instances
+or expose kernel addresses. Aliases without a descriptor have no separate
+row.
+
+### In-memory device descriptors (native I/O ABI 23)
+
+Rebuild the kernel and I/O modules together. Only an installed selector
+can request a new descriptor. IOMan reports error 221 when descriptor
+lookup fails. It never derives a selector name from a numeric suffix.
+
+The driver chooses the instance name and port. The kernel's
+`create_descriptor` callback copies the template options and bindings,
+clears the selector fields, sets the name and port, and seals the module
+with header parity and CRC-24. The module directory owns the allocation.
+Each attachment takes one link and releases it on termination. The
+descriptor remains resident at zero links until reboot. Subsequent named
+opens and selector requests reuse the same module.
+SCF initializes paths from the registered descriptor.
+
+### Canvas mouse
+
+Use I$GetStt with `Q9A_SS_CANVAS_MOUSE` (0x4d43), a pointer to
+`struct q9a_canvas_mouse` in x2 and its size in x3. CGFX exposes this
+as `CGfxCanvasMouse`. When `inside` is set, x and y are 320×200 canvas
+coordinates, independent of the window size. Frames, letterboxing,
+obscured pixels and window drags do not count as canvas hits. Read
+`buttons` for current state. Save the initial `sequence` and compare
+it on subsequent reads. Each left press on the canvas increments it
+and stores the latest `press_x` and `press_y` even after release.
+
+### Dynamic GP buffers (native I/O ABI 22)
+
+Rebuild the kernel, IOMan, SCF, WINMAN, console drivers and gplist together.
+The device environment supplies zeroed system allocation and matching
+release callbacks. WINMAN uses one allocation per descriptor and payload.
+
+I$GetStt Q9A_SS_GPLIST takes a writable, 8-byte aligned q9a_gp_list.
+Initialize cursor to zero. Read count entries and repeat with the returned
+cursor until it is zero. Each page has up to 32 entries. The cursor tracks
+keys, so concurrent changes may appear between pages. Used counts payload
+capacity in bytes including incomplete uploads.
+
+Q9A_SS_GPGROUP (0x4747) takes a writable uint32_t and returns an unused
+application group for the current foreground window session. The group
+is released on session change or window termination. Ordinary allocations
+remain shared until KilBuf. Applications should still free scratch buffers
+on normal exit. The shared namespace offers no access control.
+
+### SCF attachment lifetime (native I/O ABI 21)
+
+Rebuild IOMan, SCF, the kernel and drivers together. A logical driver may
+register a termination callback through the device environment. IOMan
+unregisters the idle backend, calls the hook and releases the instance and
+module links. The diagnostic console has a permanent system reference.
+
+I$Attach accepts a name with or without the leading slash. Modes 0–3 add
+one explicit reference that survives process exit. Mode 0x100 looks up
+an existing explicit reference without changing the count. Mode 0x200
+ensures at least one reference. I$Detach removes one explicit reference.
+Inherited and duplicated paths independently keep the device alive.
+
+### Logical console instances and foreground sessions (native I/O ABI 20)
+
+Rebuild the kernel, IOMan, SCF and device drivers together. A selector can
+return a validated candidate index or request an in-memory instance using
+its own descriptor, with a new device name and port. Availability returns
+a positive value for a free candidate, zero for a busy one and a negative
+value for a missing descriptor. IOMan owns attachments and path references.
+
+A console can register a session callback during attachment. IOMan supplies
+the newest process that inherited the console on path zero and still has
+it there, its generation, borrowed module name and audio gain. A session
+can return a new gain or request S_QUIT for the matching foreground job.
+The application interface and on-disk descriptor format are unchanged.
+
+### Window status snapshots (introduced in native I/O ABI 19)
+
+The optional get_status callback extends q9a_char_ops. Rebuild IOMan,
+SCF and character drivers together. SCF handles path options locally and
+delegates other buffered requests to the driver. IOMan verifies the callback
+lies inside the driver image. I$GetStt accepts Q9A_SS_GPLIST (0x4750)
+and Q9A_SS_MOUSE (0x4d53) on window paths. Supply the aligned writable
+address of a q9a_gp_list or q9a_mouse_state in x2 and its exact size
+in x3. A successful call returns zero. The layouts in abi.h contain no
+pointers. Wheel counts wrap modulo 2^32.
+Window numbers are one-based, or zero outside a window.
+
+### Batched console output (introduced in native I/O ABI 18)
 
 The internal `q9a_char_ops` table appends an optional `write_span` callback.
 Rebuild IOMan, SCF and character drivers together. The application ABI,

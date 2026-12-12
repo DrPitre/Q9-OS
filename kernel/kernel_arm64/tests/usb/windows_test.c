@@ -1,5 +1,15 @@
 /* Exercise real HID translation, compositor and framebuffer code together. */
 #include <assert.h>
+#include <stdlib.h>
+static size_t gp_live;
+static int gp_fail;
+static void *gp_alloc(size_t size) {
+    if (gp_fail) return 0;
+    void *p = calloc(1, size);
+    if (p) gp_live += size;
+    return p;
+}
+static void gp_free(void *ptr, size_t size) { gp_live -= size; free(ptr); }
 #include <stdio.h>
 #include <string.h>
 #include "../../../../driver/usb/host/usb.h"
@@ -15,6 +25,12 @@ static unsigned text_blits, text_cells, raster_cells;
 static int64_t display(void *ctx, uint64_t op, uintptr_t a, uintptr_t b)
 {
     (void)ctx;
+    if (op == Q9D_VIEWPORT)
+        return (cell_height << 16) | cell_width;
+    if (op == Q9D_POINTER) {
+        assert(b == sizeof(struct wm_pointer));
+        return set_pointer((void *)a);
+    }
     if (op == Q9D_GRID)
         return grid(a);
     if (op == Q9D_RASTER) {
@@ -35,6 +51,8 @@ static int64_t input(void *ctx, uint64_t op, uintptr_t a, uintptr_t b)
     (void)ctx;
     (void)a;
     (void)b;
+    if (op == Q9D_MOUSE)
+        return q9_usb_mouse_event(&keyboard);
     assert(op == Q9D_READ);
     return q9_usb_getchar(&keyboard);
 }
@@ -93,10 +111,10 @@ static void check_frame(uint32_t color)
         }
     }
 }
+static uint32_t incremental[768][1032];
 /* Compare the incremental result to a full composition of the same stack. */
 static void check_focus(unsigned id, unsigned expected_raster)
 {
-    static uint32_t incremental[768][1032];
     struct rect old = windows[focus].box, next = windows[id].box;
     /* Budget at most both perimeters, two cursors and the covered portion. */
     unsigned budget = 2 * (old.w + old.h + next.w + next.h) - 8 + 2;
@@ -118,14 +136,396 @@ static void check_focus(unsigned id, unsigned expected_raster)
 }
 #include "window_commands.h"
 #include "graphics_test.h"
+static void check_native_font(unsigned columns, unsigned width, unsigned height)
+{
+    assert(grid(columns) > 0 && cell_width == width && cell_height == height);
+    const uint32_t palette[16] = {0x0000ff, 0xff0000};
+    const uint32_t shades[] = {0x0000ff, 0x5500aa, 0xaa0055, 0xff0000};
+    struct wm_cell cell = {' ', 1, 0};
+    struct wm_font_view font = font_view(width == 8 ? 0xc801 : width == 12 ? 0xc802 : 0xc803);
+    assert(font.width == width && font.height == height && font.format == 0x85);
+    struct wm_span span = {0, 0, 1, &cell, palette, font, palette, 0};
+    assert(font.glyphs == 256);
+    for (unsigned i = 0; i < 256; ++i) {
+        cell.glyph = i;
+        assert(!blit(&span));
+        for (unsigned y = 0; y < height; ++y) {
+            uint64_t row = 0;
+            for (unsigned j = 0; j < width / 4; j++)
+                row |= (uint64_t)font.bytes[(i * height + y) * (width / 4) + j] << (8 * j);
+            for (unsigned x = 0; x < width; ++x)
+                assert(pixels[offset_y + y][offset_x + x] == shades[(row >> (2 * x)) & 3]);
+        }
+    }
+    for (unsigned i=0; i<256; ++i) {
+        struct drawn cursor = {0,0,1,' ',WM_CURSOR,i+1};
+        for (unsigned y=0; y<height; ++y)
+            assert(coverage(cursor,y,width,height,&font) == glyph_row(i,y,width,&font));
+    }
+    cell.style = WM_UNDERLINE;
+    assert(!blit(&span));
+    assert(pixels[offset_y + height - 1][offset_x + width - 1] == palette[1]);
+    cell.style |= WM_CURSOR;
+    assert(!blit(&span));
+    assert(pixels[offset_y + height - 1][offset_x + width - 1] == palette[0]);
+    cell.glyph = ' ';
+    cell.style = WM_CURSOR;
+    const unsigned shapes[] = {0xb0, 0xb1, 0xf0};
+    for (unsigned i=0; i<3; ++i) {
+        span.cursor = shapes[i]+1;
+        assert(!blit(&span));
+        for (unsigned y=0; y<height; ++y)
+            for (unsigned x=0; x<width; ++x) {
+                unsigned row=y*8/height, col=x*8/width;
+                unsigned on = i==2 ? (row==1 || row==3 || row==5) && col<7 :
+                                    (col+i*row)%2 == 0;
+                assert(pixels[offset_y+y][offset_x+x] == palette[on]);
+            }
+    }
+    span.cursor = 'A'+1;
+    assert(!blit(&span));
+    cell.style = 0;
+    assert(!blit(&span));
+    for (unsigned y=0; y<height; ++y)
+        for (unsigned x=0; x<width; ++x)
+            assert(pixels[offset_y+y][offset_x+x] == palette[0]);
+    uint8_t custom[2048] = {0};
+    custom[0xb1*8] = 0x40;
+    struct wm_font_view face = {custom,8,8,5,1,256};
+    struct drawn cursor = {0,0,1,' ',WM_CURSOR,0xb2};
+    assert(coverage(cursor,0,8,8,&face)==12);
+    face.glyphs = 128;
+    assert(coverage(cursor,0,8,8,&face)==0);
+    /* A legacy native font starts at space. Never index past its last row. */
+    struct wm_font_view legacy = font;
+    legacy.bytes += 32*height*(width/4);
+    legacy.glyphs = 95;
+    for (unsigned y=0; y<height; ++y) {
+        assert(glyph_row('A',y,width,&legacy)==glyph_row('A',y,width,&font));
+        assert(!glyph_row(255,y,width,&legacy));
+    }
+    puts("PASS per-font cursor patterns, custom glyph and text restoration");
+}
+static void timed_move(int x, int y, unsigned buttons, uint64_t ms)
+{
+    keyboard.motion[keyboard.motion_in] = (UINT64_C(1) << 32) | buttons |
+        ((unsigned)(uint8_t)x << 8) | ((unsigned)(uint8_t)y << 16);
+    keyboard.motion_in = (keyboard.motion_in + 1) % 32;
+    poll_mouse(ms);
+}
+static void move_mouse(int x, int y, unsigned buttons)
+{
+    timed_move(x, y, buttons, 0);
+}
+static void pointer_overlap_test(void)
+{
+    /* Move by single pixels, change shape, clip and reverse. Compare every
+     * frame against a fresh draw on a non-uniform background. */
+    static uint32_t saved[768][1032];
+    uint8_t art[256];
+    for (unsigned i = 0; i < sizeof art; i++)
+        art[i] = (uint8_t)(i * 71 + 45);
+    for (unsigned y = 0; y < screen.height; y++)
+        for (unsigned x = 0; x < screen.width; x++)
+            pixels[y][x] = y * 1024 + x;
+    memcpy(saved, pixels, sizeof saved);
+    for (unsigned n = 0; n < 96; n++) {
+        unsigned delta = n < 48 ? n : 95 - n;
+        struct wm_pointer p = {grid_cols * cell_width - 48 + delta,
+                               grid_rows * cell_height - 48 + delta,
+                               n % 7 ? 32 : 16, 32, art};
+        assert(!set_pointer(&p));
+        for (unsigned y = screen.height - 64; y < screen.height; y++)
+            for (unsigned x = screen.width - 96; x < screen.width; x++) {
+                unsigned u = x - offset_x - p.x, v = y - offset_y - p.y;
+                unsigned ink = u < p.width && v < p.height ? ink_at(art, v * p.width + u) : 0;
+                assert(pixels[y][x] == (ink ? pointer_color(ink, saved[y][x]) : saved[y][x]));
+            }
+    }
+    erase_pointer();
+    assert(!memcmp(pixels, saved, sizeof saved));
+    puts("PASS 96 overlapping moves with clipping, inversion, resizing and exact restore");
+}
+static void resize_test(void)
+{
+    struct window *w = &windows[1];
+    unsigned x = w->box.x, y = w->box.y;
+    SEND(1, "\033\053\314\002\206\000\010\000\001\000\002\252\377");
+    SEND(1, "\014Hello\r\nWorld");
+    move_mouse((int)((x+15)*cw) - (int)mouse.x, (int)((y+7)*ch) - (int)mouse.y, 0);
+    assert(mouse.window == 2 && overlay.width == 8);
+    move_mouse(0, 0, 1);
+    assert(drag == 1 && resizing);
+    windows[3].protect = 1;
+    move_mouse(8, 0, 1);
+    assert(w->box.w == 16);
+    windows[3].protect = 0;
+    move_mouse(-8, 0, 1);
+    move_mouse(-120, -112, 1);
+    assert(w->box.w == 4 && w->box.h == 3 && w->row == 0 && w->col < 2);
+    assert(owners[y+7][x+15] != 1);
+    move_mouse(120, 112, 1);
+    assert(w->box.w == 16 && w->box.h == 8);
+    assert(w->text[0][0].glyph == 'H' && w->text[1][4].glyph == 'd');
+    move_mouse(0, 0, 0);
+    assert(drag == WM_COUNT);
+    graphics_mode(1, 1);
+    surfaces[1].back[0] = 3;
+    dirty_all(&surfaces[1]);
+    present(1);
+    move_mouse(0, 0, 1);
+    move_mouse(16, -16, 1);
+    assert(w->box.w == 18 && w->box.h == 7 && surfaces[1].front[0] == 3);
+    assert(w->box.x == x && w->box.y == y && owners[y+6][x+17] == 1);
+    memcpy(incremental, pixels, sizeof pixels);
+    redraw();
+    assert(!memcmp(incremental, pixels, sizeof pixels));
+    move_mouse(0, 0, 0);
+    move_mouse(-16, 0, 0);
+    assert(overlay.width == 4 && w->box.w == 18);
+    graphics_mode(1, 0);
+    SEND(1, "\033\052\314\002");
+    puts("PASS corner resize, minimum size, cursor selection, preserved text and graphics");
+}
+static void desktop_test(void)
+{
+    cascade();
+    select_window(1);
+    struct window *w=&windows[1];
+    struct rect b=w->box;
+    struct q9a_session info={"q9sh",7,100,0,1};
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1));
+    assert(!memcmp(w->program,"q9sh",4));
+    mouse.y=8;
+    title_press(1,b.x+6,b.y,1000);
+    drag=WM_COUNT;
+    title_press(1,b.x+6,b.y,1300);
+    assert(w->maximized && w->box.w==cols && w->box.h==rows);
+    title_press(1,6,0,2000);
+    title_press(1,6,0,2170);
+    assert(!w->maximized && !memcmp(&b,&w->box,sizeof b));
+    for(unsigned edge=1;edge<=10;edge++) {
+        if(edge==3 || edge==7) continue;
+        unsigned x=edge&1?b.x:edge&2?b.x+b.w-1:b.x+5;
+        unsigned y=edge&4?b.y:edge&8?b.y+b.h-1:b.y+4;
+        mouse.y=y*ch;
+        title_press(1,x,y,3000);
+        assert(drag==1 && resizing==edge);
+        drag_window(x+1,y+1);
+        assert(w->box.w==b.w+(edge&2?1:0)-(edge&1?1:0));
+        assert(w->box.h==b.h+(edge&8?1:0)-(edge&4?1:0));
+        drag_window(x,y);
+        drag=WM_COUNT;
+        assert(!memcmp(&w->box,&b,sizeof b));
+    }
+    title_control(1,'-');
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && info.volume==90);
+    title_control(1,'V');
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && !info.volume);
+    title_control(1,'M');
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && info.volume==90);
+    title_control(1,'_');
+    assert(!shown(1) && focus!=1 && task_at(0)==1);
+    select_window(task_at(0));
+    assert(shown(1) && focus==1 && task_at(0)==WM_COUNT);
+    keypress(4,43);
+    q9a_driver_dispatch(0,Q9D_POLL,0,4000);
+    assert(switch_until && focus==2);
+    q9a_driver_dispatch(0,Q9D_POLL,0,5000);
+    assert(!switch_until);
+    assert(button(0,windows[0].box.w-3)==0);
+    title_control(1,'X');
+    info.generation++;
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && !info.signal);
+    title_control(1,'X');
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && info.signal==Q9A_S_QUIT);
+    assert(!w->ended);
+    info=(struct q9a_session){0};
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && !w->ended);
+    assert(!q9a_driver_dispatch(0,Q9D_WINDOW_END,0,1) && w->ended && w->detached);
+    puts("PASS eight resize directions, maximize, taskbar, switcher, title, volume and close");
+}
+static void pointer_test(void)
+{
+    SEND(0, "\033\160\000");
+    SEND(0, "\033\053\314\001\206\000\004\000\002\000\002\252\377");
+    assert(lookup(0xcc01) && !font_view(0xcc01).bytes);
+    move_mouse(7, 8, 0);
+    assert(mouse.connected && mouse.window == 4 && overlay.width == 4);
+    assert(!resize_corner(3, cols-1, rows-1));
+    graphics_mode(3, 1);
+    assert(!canvas_mouse(3).inside); /* frame */
+    move_mouse(120, 88, 0);
+    move_mouse(120, 88, 0);
+    struct q9a_canvas_mouse m = canvas_mouse(3);
+    assert(m.inside && !canvas_mouse(0).inside);
+    assert(m.x == 154 && m.y == 95);
+    struct rect saved = windows[3].box;
+    unsigned mx = mouse.x, my = mouse.y;
+    windows[3].box.w = 40;
+    windows[3].box.h = 20;
+    mouse.x = (saved.x+20)*cw;
+    mouse.y = (saved.y+10)*ch;
+    struct q9a_canvas_mouse center = canvas_mouse(3);
+    assert(center.inside && center.x == 160 && center.y == 100);
+    mouse.y = (saved.y+inset())*ch;
+    assert(!canvas_mouse(3).inside); /* top letterbox */
+    windows[3].box = saved;
+    mouse.x = mx;
+    mouse.y = my;
+    move_mouse(0,0,1);
+    move_mouse(1,0,1);
+    move_mouse(-1,0,0);
+    assert(canvas_mouse(3).sequence == m.sequence+1);
+    assert(canvas_mouse(3).press_x == m.x && canvas_mouse(3).press_y == m.y);
+    move_mouse(-120,-88,0);
+    move_mouse(-120,-88,0);
+    graphics_mode(3, 0);
+    unsigned initial = mouse.x;
+    timed_move(16, 0, 0, 100);
+    assert(mouse.x == initial + 16 && drawn_x == initial);
+    for (unsigned t = 1; t <= 8; ++t) {
+        poll_mouse(100 + t);
+        assert(drawn_x == initial + 2 * t);
+    }
+    timed_move(-16, 0, 0, 110);
+    poll_mouse(112);
+    assert(drawn_x == initial + 12);
+    timed_move(0, 0, 1, 113);
+    assert(drawn_x == initial && mouse.x == initial && focus == 3);
+    timed_move(0, 0, 0, 114);
+    timed_move(-7, 0, 0, 115);
+    timed_move(7, 0, 0, 119);
+    poll_mouse(127);
+    assert(drawn_x == initial);
+    puts("PASS smooth motion, immediate button position, reversal and exact stop");
+    move_mouse(0, 0, 1);
+    assert(focus == 3);
+    move_mouse(0, 0, 0);
+    SEND(3, "\033\071\000\000");
+    assert(!overlay.width);
+    move_mouse(-16, 0, 0);
+    assert(mouse.window == 3 && overlay.width == 4);
+    SEND(2, "\033\071\314\002");
+    assert(windows[2].pointer == 0xcc01);
+    /* A title click raises a custom pane. Motion drags by cell increments. */
+    SEND(1, "\033\040\000\074\030\020\010\007\000");
+    move_mouse(0, 0, 1);
+    assert(focus == 1 && drag == 1);
+    move_mouse(16, 16, 1);
+    assert(windows[1].box.x == 62 && windows[1].box.y == 25);
+    move_mouse(0, 0, 0);
+    assert(drag == WM_COUNT);
+    resize_test();
+    SEND(1, "\033\160\005");
+    assert(overlay.width && mouse.window == 2);
+    for (unsigned i=0; i<6; ++i) move_mouse(-127,-127,0);
+    assert(!mouse.x && !mouse.y);
+    SEND(1, "\033\063\001\014");
+    assert(pixels[0][offset_x] == 0xffffff);
+    move_mouse(20, 0, 0);
+    assert(pixels[0][offset_x] == defaults[1]);
+    static uint8_t surface[WM_WIDTH * WM_HEIGHT];
+    static const uint32_t pal[256] = {0x123456};
+    struct wm_raster r = {0,0,80,24,0,0,80,surface,pal,0,0,WM_WIDTH,WM_HEIGHT};
+    move_mouse(60,28,0);
+    assert(!raster(&r) && pixels[28][offset_x + 80] == 0xffffff);
+    move_mouse(20,0,0);
+    assert(pixels[28][offset_x + 80] == 0x123456);
+    for (unsigned i=0;i<10;i++) move_mouse(127,127,0);
+    assert(mouse.x == 959 && mouse.y == 767);
+    SEND(1, "\033\052\314\001");
+    assert(!overlay.width);
+    keyboard.motion[keyboard.motion_in]=0;
+    keyboard.motion_in=(keyboard.motion_in+1)%32;
+    poll_mouse(0);
+    assert(!mouse.connected && !mouse.window);
+    puts("PASS cursor selection, focus, title drag, clipping, text and graphics restoration");
+}
+#include "level2_test.h"
 int main(int argc, char **argv)
 {
     memset(pixels, 0x5a, sizeof pixels);
     q9_fb_init(&screen, &pixels[0][0], 1024, 768, 1032, 768, 0, 0);
-    struct q9a_console_devices dev = {.input = {0, input}, .output = {0, display}};
+    struct q9a_console_devices dev = {.allocate = gp_alloc, .release = gp_free, .input = {0, input}, .output = {0, display}};
     keyboard.window_keys = 1;
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
     check_size(80, 24);
+    assert(argc > 4);
+    for (unsigned i = 0; i < 5; ++i) {
+        unsigned family = i % 4;
+        unsigned id = i == 4 ? 1 : i; /* Reload the default through a JetBrains window. */
+        unsigned previous_font = windows[id].font;
+        FILE *file = fopen(argv[family + 1], "rb");
+        assert(file);
+        char block[137];
+        size_t n;
+        while ((n = fread(block, 1, sizeof block, file)))
+            send(id, block, n);
+        assert(feof(file) && !transfers[id].remaining);
+        fclose(file);
+        assert(windows[id].font == previous_font);
+        if (i && i < 4) {
+            const char select[] = {27, 0x3a, (char)(200 + i), 0};
+            send(id, select, sizeof select);
+            assert(windows[id].font == (200 + i) << 8);
+        }
+    }
+    assert(gp_used == 4 * 81920);
+    screen_mode(40);
+    for (unsigned id = 0; id < 4; ++id)
+        assert(font_view(windows[id].font).version == lookup(((200 + id) << 8) + 3)->version);
+    arrange(GRID);
+    for (unsigned id = 0; id < 4; ++id) {
+        struct rect box = windows[id].box;
+        assert(shadow[box.y + 1][box.x + 1].version == lookup(((200 + id) << 8) + 1)->version);
+        if (id) {
+            SEND(id, "\033\072\000\000");
+            kill_buffer((200 + id) << 8);
+        }
+    }
+    assert(gp_used == 81920);
+    screen_mode(80);
+    for (unsigned id = 1; id < WM_COUNT; ++id)
+        windows[id].hidden = 1; /* Restore the single-shell startup layout. */
+    argv += 4; argc -= 4;
+    assert(shadow[0][0].version == lookup(0xc802)->version);
+    check_native_font(80, 12, 32);
+    check_native_font(40, 24, 32);
+    check_native_font(0, 8, 16);
+    grid(80);
+    redraw();
+    SEND(0, "\014\177\200\261\377");
+    assert(shadow[0][0].glyph==127 && shadow[0][1].glyph==128 &&
+           shadow[0][2].glyph==177 && shadow[0][3].glyph==255);
+    SEND(0, "\014");
+    /* Reserved Level 2 buffer, split header, literal payload, per-window selection. */
+    SEND(1, "\033\051\011\001\004\000");
+    assert(lookup(0x901) && !font_view(0x901).bytes);
+    SEND(1, "\033\053\011");
+    SEND(1, "\001\005\000\010\000\010\004\000");
+    char legacy[1024] = {27, 13, 0, 10, 27, 42};
+    legacy['A' * 8] = (char)128;
+    send(1, legacy, 1023);
+    assert(!lookup(0x901) && windows[1].col == 0);
+    send(1, legacy + 1023, 1);
+    SEND(1, "\033\072\011\001");
+    assert(windows[1].font == 0x901 && !windows[0].font);
+    SEND(0, "\033\072\011\001\014A");
+    assert(pixels[0][offset_x] == 0xffffff && pixels[0][offset_x + 11] == 0);
+    SEND(1, "\033\053\011\001\005\000\010\000\010\004\000");
+    legacy['A' * 8] = 1;
+    send(1, legacy, 1023);
+    assert(pixels[0][offset_x] == 0xffffff);
+    send(1, legacy + 1023, 1);
+    assert(!pixels[0][offset_x] && pixels[0][offset_x + 11] == 0xffffff);
+    SEND(0, "\033\052\011\000");
+    assert(!lookup(0x901) && gp_used == 81920);
+    SEND(0, "\033\072\000\000\014");
+    SEND(1, "\033\072\000\000");
+    SEND(1, "\033\053\011\001\005\000\010\000\010\000\003\033\015\000");
+    assert(!lookup(0x901) && windows[1].col == 0 && !transfers[1].remaining);
+    puts("PASS native console fonts, split GPLoad, shared replacement, selection and group release");
     char sample[40*64];
     for (unsigned i=0;i<sizeof sample;i++)
         sample[i]='A'+i%26;
@@ -224,12 +624,31 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 128; i++)
         SEND(0, "test\r\n");
     assert(shadow[21][1].glyph == 't' && shadow[22][1].glyph == ' ');
-    assert(shadow[1][65].glyph == 'o');
+    assert(shadow[1][65].glyph != 'o');
+    SEND(1, "new");
+    assert(shadow[1][65].glyph == 'n');
     graphics_test();
     if (argc>1) procedure(argv[argc-1]); /* wreset, including both graphics modes */
     for (unsigned i=0;i<4;++i) assert(!surfaces[i].mode);
     for (int i = 1; i < argc; i++)
         procedure(argv[i]);
+    level2_test();
+    SEND(0, "\033\140\000\340\240\040\377\033\141\001\121\043\020\377");
+    assert(windows[0].palette[0] == 0xe0a020 && windows[0].background[1] == 0x512310);
+    assert(windows[0].background[0] != 0xe0a020 && windows[1].palette[0] != 0xe0a020);
+    SEND(0, "\033\060");
+    assert(windows[0].background[1] == defaults[1]);
+    SEND(0, "\005\042\261");
+    assert(windows[0].cursor == 0xb2 && !windows[1].cursor);
+    SEND(0, "\005\040");
+    assert(!windows[0].visible && windows[0].cursor == 0xb2);
+    SEND(0, "\005\041");
+    assert(windows[0].visible && windows[0].cursor == 0xb2);
+    pointer_test();
+    pointer_overlap_test();
+    desktop_test();
+    gp_test();
+    assert(!q9a_driver_dispatch(0, Q9D_STOP, 0, 0) && !gp_live && !gp_used);
     for (unsigned y = 0; y < 768; y++)
         for (unsigned x = 1024; x < 1032; x++)
             assert(pixels[y][x] == 0x5a5a5a5a);

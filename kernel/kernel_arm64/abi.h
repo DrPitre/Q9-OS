@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "execution_profile.h"
+#include "sound.h"
 #define Q9A_ABI_REV Q9A_EXECUTION_ABI
 #define Q9A_EXIT 17
 #define Q9A_MEMORY 20
@@ -80,6 +81,10 @@ _Static_assert(offsetof(struct q9a_fork_params,params)==24, "fork entry register
 #define Q9A_READ_NOTIFY_CHILD 1U
 #define Q9A_READ_CHILD (-2)
 /* OS-9 I/O service numbers, native AArch64 registers and negative errors. */
+#define Q9A_I_ATTACH 0x80
+#define Q9A_I_DETACH 0x81
+#define Q9A_ATTACH_LOOKUP 0x100U
+#define Q9A_ATTACH_ENSURE 0x200U
 #define Q9A_I_DUP 0x82
 #define Q9A_I_CREATE 0x83
 #define Q9A_I_OPEN 0x84
@@ -113,6 +118,27 @@ struct q9a_rename { char old_name[64], new_name[64]; };
 #define Q9A_SS_FD 0x0fU
 #define Q9A_SS_FDINFO 0x20U
 struct q9a_fd_info { uint32_t id; unsigned char fd[256]; };
+#define Q9A_SS_GPLIST 0x4750U
+#define Q9A_SS_MOUSE 0x4d53U
+#define Q9A_SS_CANVAS_MOUSE 0x4d43U
+struct q9a_canvas_mouse {
+    uint32_t inside, x, y, buttons, sequence, press_x, press_y;
+};
+#define Q9A_SS_GPGROUP 0x4747U
+#define Q9A_GP_PAGE 32 /* entries per GetStt, independent of live buffer count */
+struct q9a_gp_info {
+    uint16_t key, width, height;
+    uint8_t format, loading;
+    uint32_t capacity;
+};
+struct q9a_gp_list {
+    uint64_t used;
+    uint32_t cursor, count; /* start at zero, repeat until cursor is zero */
+    struct q9a_gp_info slots[Q9A_GP_PAGE];
+};
+struct q9a_mouse_state {
+    uint32_t connected, x, y, buttons, wheel, window;
+};
 #define Q9A_SS_WSIZE 0x5749U /* columns in low half, rows in high half */
 #define Q9A_SS_PATHOPT 0U /* native path-option buffer */
 #define Q9A_WRITE 0xF0
@@ -122,6 +148,28 @@ struct q9a_fd_info { uint32_t id; unsigned char fd[256]; };
 #define Q9A_MEMMAP 0xF4
 #define Q9A_MODULE_READ 0xF5
 #define Q9A_DIRECTORIES 0xF7
+#define Q9A_PATH_REPORT 0xFA
+#define Q9A_PATH_NEXT 0U
+#define Q9A_PATH_DETAIL 1U
+#define Q9A_PATH_LOCAL 2U
+/* One record per system path. DETAIL pages through its owners by PID. */
+struct q9a_path_info {
+    uint32_t system, mode, references, pid, locals;
+    char device[33], program[32];
+    uint8_t scf, echo, auto_lf, backspace, delete_line, uppercase, page, eor, eof;
+    uint8_t reserved[2];
+    uint32_t column;
+};
+_Static_assert(sizeof(struct q9a_path_info)==100, "path report ABI");
+#define Q9A_DEVICE 0xF9
+/* x0 directory cursor (initially zero), x1 writable record.
+ * Return the next cursor, zero at end or a negative OS error. */
+struct q9a_device_info {
+    char name[33], driver[32], manager[32];
+    uint8_t active, selector, reserved;
+    uint32_t paths, references, attachments;
+};
+_Static_assert(sizeof(struct q9a_device_info)==112, "device report ABI");
 struct q9a_directories { char data[256], execution[256]; };
 #define Q9A_FREE 0
 #define Q9A_READY 1

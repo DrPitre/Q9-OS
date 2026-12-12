@@ -39,9 +39,9 @@ static uint32_t crc32(const unsigned char *p,size_t size)
 { return ~crc_step(~0U,p,size); }
 static void copy(char *out,const char *in) { while((*out++=*in++)) {} }
 static void append(char *out,const char *tail) { copy(out+length(out),tail); }
-static int component(const char *p)
+static int component(const char *p,size_t n)
 {
-    size_t n=length(p);if(!n || n>24 || p[0]=='.') return 0;
+    if(!n || n>24) return 0;
     for(size_t i=0;i<n;i++) if(!((p[i]>='a'&&p[i]<='z') || (p[i]>='A'&&p[i]<='Z') ||
         (p[i]>='0'&&p[i]<='9') || p[i]=='_' || p[i]=='-')) return 0;
     return 1;
@@ -70,19 +70,45 @@ static int install_file(const char *header)
     int file=-1,dir=-1,result=-1;unsigned char *data=0;uint32_t allocated=0;
     if(length(header)<24 || header[0]!='F'||header[1]!='I'||header[2]!='L'||header[3]!='E'||header[4]!=' ' ||
        header[13]!=' ' || header[22]!=' ' || hex32(header+5,&size) || hex32(header+14,&crc) ||
-       !size || size>0x100000) return -1;
+       !size || size>0x200000) return -1;
     const char *target=header+23;
+    size_t len=length(target);
+    /* Expanded AGI volumes can exceed one MiB. Other file limits stay unchanged. */
+    if(size>0x100000 && !(len>10 && equal(target+len-4,".agi") &&
+                          target[0]=='G' && target[1]=='A' && target[2]=='M' &&
+                          target[3]=='E' && target[4]=='S' && target[5]=='/')) return -1;
     if(equal(target,"q9boot") || equal(target,"q9pi400.img")) { copy(parent,"/dd");copy(name,target); }
-    else if(target[0]=='C'&&target[1]=='M'&&target[2]=='D'&&target[3]=='S'&&target[4]=='/'&&component(target+5)) {
+    else if(target[0]=='C'&&target[1]=='M'&&target[2]=='D'&&target[3]=='S'&&target[4]=='/'&&component(target+5,len-5)) {
         copy(parent,"/dd/CMDS");copy(name,target+5);
-    } else if(equal(target,"SYS/startup")) {
-        copy(parent,"/dd/SYS");copy(name,"startup");
+    } else if(len>8 && target[0]=='S' && target[1]=='C' && target[2]=='R' && target[3]=='I' &&
+              target[4]=='P' && target[5]=='T' && target[6]=='S' && target[7]=='/' && component(target+8,len-8)) {
+        copy(parent,"/dd/SCRIPTS");copy(name,target+8);
+    } else if(len>9 && target[0]=='G' && target[1]=='A' && target[2]=='M' &&
+              target[3]=='E' && target[4]=='S' && target[5]=='/' &&
+              ((equal(target+len-3,".z3") && component(target+6,len-9)) ||
+               (len>10 && equal(target+len-4,".agi") && component(target+6,len-10)))) {
+        copy(parent,"/dd/GAMES");copy(name,target+6);
+    } else if(equal(target,"SYS/CURSORS/arrow.cur") || equal(target,"SYS/CURSORS/resize.cur") || equal(target,"SYS/CURSORS/edges.cur") || (len>14 && target[0]=='S' && target[1]=='Y' && target[2]=='S' && target[3]=='/' &&
+              target[4]=='F' && target[5]=='O' && target[6]=='N' && target[7]=='T' &&
+              target[8]=='S' && target[9]=='/' && equal(target+len-4,".fnt") && component(target+10,len-14))) {
+        if(equal(target,"SYS/CURSORS/arrow.cur") || equal(target,"SYS/CURSORS/resize.cur") || equal(target,"SYS/CURSORS/edges.cur")) {
+            copy(parent,"/dd/SYS/CURSORS");copy(name,target+12);
+        } else {
+            copy(parent,"/dd/SYS/FONTS");copy(name,target+10);
+        }
+        int sys=(int)call(Q9A_I_OPEN,(uintptr_t)"/dd/SYS",1|Q9A_MODE_DIR).value;
+        if(sys>=0) call(Q9A_I_CLOSE,sys,0);
+        else if(sys!=-216 || call4(Q9A_I_MAKDIR,(uintptr_t)"/dd/SYS",2,0x333,0).value) return -1;
+    } else if(equal(target,"SYS/walk.ike")) {
+        copy(parent,"/dd/SYS");copy(name,"walk.ike");
+    } else if(equal(target,"startup")) {
+        copy(parent,"/dd");copy(name,"startup");
     } else return -1;
     copy(dest,parent);append(dest,"/");append(dest,name);
     copy(leaf_temp,name);append(leaf_temp,".new");copy(leaf_old,name);append(leaf_old,".old");
     copy(temp,dest);append(temp,".new");copy(old,dest);append(old,".old");
     dir=(int)call(Q9A_I_OPEN,(uintptr_t)parent,1|Q9A_MODE_DIR).value;
-    if(dir==-216 && equal(target,"SYS/startup")) {
+    if(dir==-216 && (equal(parent,"/dd/SYS") || equal(parent,"/dd/SYS/CURSORS") || equal(parent,"/dd/SYS/FONTS") || equal(parent,"/dd/SCRIPTS") || equal(parent,"/dd/GAMES"))) {
         if(call4(Q9A_I_MAKDIR,(uintptr_t)parent,2,0x333,0).value) goto out;
         dir=(int)call(Q9A_I_OPEN,(uintptr_t)parent,1|Q9A_MODE_DIR).value;
     }

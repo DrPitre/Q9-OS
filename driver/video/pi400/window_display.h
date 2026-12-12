@@ -2,11 +2,13 @@
 #include "../winman/window.h"
 extern char font8x8_basic[128][8] __attribute__((visibility("hidden")));
 struct drawn {
-    uint32_t fg, bg;
+    uint32_t fg, bg, version;
     unsigned char glyph, style;
+    uint16_t cursor;
 };
 static struct drawn shadow[WM_ROWS][WM_COLS];
 static unsigned grid_cols, grid_rows, cell_width, cell_height, offset_x, offset_y;
+#include "pointer.h"
 static int64_t grid(unsigned columns)
 {
     if (!screen.pixels || (columns && columns != 40 && columns != 80))
@@ -21,6 +23,7 @@ static int64_t grid(unsigned columns)
         return w | (h << 16);
     if (!grid_cols)
         q9_fb_cursor(&screen, 0);
+    overlay.width = 0; /* The entire backing surface is cleared below. */
     grid_cols = w;
     grid_rows = h;
     cell_width = columns ? (screen.width / 80) * 80 / w : 8;
@@ -32,66 +35,116 @@ static int64_t grid(unsigned columns)
             screen.pixels[y * screen.pitch + x] = 0;
     for (unsigned y = 0; y < h; y++)
         for (unsigned x = 0; x < w; x++)
-            shadow[y][x] = (struct drawn){0, 0, ' ', 0};
+            shadow[y][x] = (struct drawn){0, 0, 0, ' ', 0, 0};
     return w | (h << 16);
 }
-static unsigned mask(struct drawn c, unsigned y)
+static uint64_t glyph_row(unsigned glyph, unsigned y, unsigned w, const struct wm_font_view *font)
 {
-    /* At 8x16, use two pixels in both axes. Overlap at the elbow so
-     * corners join without extending beyond the outside of the frame. */
+    uint64_t bits = 0;
+    if (font->format == 0x85) {
+        unsigned index = font->glyphs == 95 ? glyph - 32u : glyph;
+        if (index < font->glyphs) {
+            unsigned stride = w / 4;
+            const uint8_t *row = font->bytes + (index * font->height + y) * stride;
+            for (unsigned i = 0; i < stride; i++)
+                bits |= (uint64_t)row[i] << (8 * i);
+        }
+    } else if (glyph < (font->bytes ? font->glyphs : 128u)) {
+        /* Level 2 rows start with the high bit. The boot font starts with the low bit. */
+        unsigned row = font->bytes ? font->bytes[glyph * 8 + y] : (uint8_t)font8x8_basic[glyph][y];
+        for (unsigned x = 0; x < w; x++)
+            if (row & (font->bytes ? 128u >> x : 1u << x))
+                bits |= 3u << (2 * x);
+    }
+    return bits;
+}
+static uint64_t coverage(struct drawn c, unsigned y, unsigned w, unsigned h, const struct wm_font_view *font)
+{
+    uint64_t full = (UINT64_C(1) << (2 * w)) - 1;
     if (c.style & (WM_LINE_N | WM_LINE_S | WM_LINE_W | WM_LINE_E)) {
-        unsigned bits = 0;
-        if ((y <= 3 && (c.style & WM_LINE_N)) || (y >= 3 && (c.style & WM_LINE_S)))
-            bits = 0x18;
-        if (y == 3) {
+        /* Draw solid, connected strokes independently of the typeface. */
+        unsigned mid = h / 2 - 2;
+        uint64_t bits = 0;
+        if ((y < mid + 2 && (c.style & WM_LINE_N)) || (y >= mid && (c.style & WM_LINE_S)))
+            bits = 15u << (w - 2);
+        if (y == mid || y == mid + 1) {
             if (c.style & WM_LINE_W)
-                bits |= 0x1f;
+                bits |= full >> (w - 2);
             if (c.style & WM_LINE_E)
-                bits |= 0xf8;
+                bits |= full & (full << (w - 2));
         }
         return bits;
     }
-    unsigned bits = (unsigned char)font8x8_basic[c.glyph][y];
-    if (y == 7 && (c.style & WM_UNDERLINE))
-        bits = 255;
-    if (y == 7 && (c.style & WM_CURSOR))
-        bits ^= 255;
+    uint64_t bits = glyph_row(c.glyph, y, w, font);
+    if (c.style & WM_BOLD)
+        bits |= (bits << 2) & full;
+    if (y >= h - (h == 8 ? 1 : 2)) {
+        if (c.style & WM_UNDERLINE)
+            bits = full;
+    }
+    if (c.style & WM_CURSOR) {
+        unsigned glyph = c.cursor - 1u;
+        if ((glyph >= 32 && glyph <= 126) || (font->glyphs != 95 && glyph < font->glyphs)) {
+            /* XOR the selected font row over the cell without changing its text. */
+            bits ^= glyph_row(glyph, y, w, font);
+        } else if (y >= h - (h == 8 ? 1 : 2))
+            bits ^= full;
+    }
     return bits;
+}
+
+/* Mix packed RGB one channel at a time to avoid carries across channels. */
+static uint32_t shade(uint32_t fg, uint32_t bg)
+{
+    uint32_t result = 0;
+    for (unsigned shift = 0; shift < 24; shift += 8)
+        result |= ((((fg >> shift) & 255) + 2 * ((bg >> shift) & 255) + 1) / 3) << shift;
+    return result;
 }
 static inline uint32_t pixel_color(uint32_t rgb)
 {
     return screen.rgb_bytes ? __builtin_bswap32(rgb) >> 8 : rgb;
 }
-static int blit(const struct wm_span *s)
+static int blit_cells(const struct wm_span *s)
 {
-    if (!s || !s->cells || !s->palette || s->y >= grid_rows || s->x >= grid_cols ||
+    if (!s || !s->cells || !s->palette || !s->background || s->y >= grid_rows || s->x >= grid_cols ||
         s->count > grid_cols - s->x)
         return -1;
     for (unsigned n = 0; n < s->count; n++) {
         struct wm_cell c = s->cells[n];
-        if (c.glyph >= 128)
-            return -1;
         struct drawn *old = &shadow[s->y][s->x + n];
-        struct drawn next = {pixel_color(s->palette[c.attr & 15]), pixel_color(s->palette[c.attr >> 4]),
-                             c.glyph, c.style};
-        int valid = old->glyph < 128;
-        int same = valid && old->fg == next.fg && old->bg == next.bg;
-        if (same && old->glyph == next.glyph && old->style == next.style)
+        struct drawn next = {pixel_color(s->palette[c.attr & 15]), pixel_color(s->background[c.attr >> 4]),
+                             s->font.version, c.glyph, c.style, (c.style & WM_CURSOR) ? s->cursor : 0};
+        int valid = old->cursor != UINT16_MAX; /* all 256 glyph bytes are valid */
+        unsigned lines = WM_LINE_N | WM_LINE_S | WM_LINE_W | WM_LINE_E;
+        int same = valid && !!(old->style & lines) == !!(next.style & lines) &&
+                    old->version == next.version && old->fg == next.fg && old->bg == next.bg;
+        if (same && old->glyph == next.glyph && old->style == next.style && old->cursor == next.cursor)
             continue;
         volatile uint32_t *dst = screen.pixels + (offset_y + s->y * cell_height) * screen.pitch + offset_x +
                                  (s->x + n) * cell_width;
-        for (unsigned y = 0; y < 8; y++) {
-            unsigned bits = mask(next, y), before = valid ? mask(*old, y) : 0;
-            unsigned changed = same ? bits ^ before : 255;
+        unsigned w = s->font.bytes ? s->font.width : 8;
+        unsigned h = s->font.bytes ? s->font.height : 8;
+        if (c.style & (WM_LINE_N | WM_LINE_S | WM_LINE_W | WM_LINE_E)) {
+            w = 8;
+            h = 16;
+        }
+        uint32_t colors[4] = {next.bg, shade(next.fg, next.bg), shade(next.bg, next.fg), next.fg};
+        for (unsigned y = 0; y < h; y++) {
+            uint64_t bits = coverage(next, y, w, h, &s->font);
+            uint64_t changed = same ? bits ^ coverage(*old, y, w, h, &s->font) : (UINT64_C(1) << (2 * w)) - 1;
+            /* Collapse each pair to one dirty bit. Never read video memory. */
+            changed = (changed | (changed >> 1)) & UINT64_C(0x555555555555);
             while (changed) {
-                unsigned x = __builtin_ctz(changed);
+                unsigned shift = __builtin_ctzll(changed), x = shift / 2;
                 changed &= changed - 1;
-                uint32_t color = (bits >> x) & 1 ? next.fg : next.bg;
-                if (valid && !same && color == (((before >> x) & 1) ? old->fg : old->bg))
-                    continue;
-                for (unsigned r = y * cell_height / 8; r < (y + 1) * cell_height / 8; r++)
-                    for (unsigned k = x * cell_width / 8; k < (x + 1) * cell_width / 8; k++)
-                        dst[r * screen.pitch + k] = color;
+                uint32_t color = colors[(bits >> shift) & 3];
+                if (cell_width == w && cell_height == h)
+                    dst[y * screen.pitch + x] = color;
+                else
+                    for (unsigned r = y * cell_height / h; r < (y + 1) * cell_height / h; r++)
+                        for (unsigned k = x * cell_width / w; k < (x + 1) * cell_width / w; k++)
+                            dst[r * screen.pitch + k] = color;
             }
         }
         *old = next;
@@ -101,15 +154,15 @@ static int blit(const struct wm_span *s)
 
 /* Scale 320x200 to the largest centered 4:3 viewport. Only draw the
  * unobscured part of one cell row, using the pitch supplied by firmware. */
-static int raster(const struct wm_raster *s)
+static int raster_cells_span(const struct wm_raster *s)
 {
     if (!s || !s->pixels || !s->palette || !s->w || !s->h || s->x >= grid_cols || s->y >= grid_rows ||
         s->w > grid_cols - s->x || s->h > grid_rows - s->y || s->row >= s->h || s->left >= s->w ||
         s->count > s->w - s->left)
         return -1;
     unsigned bw = s->w * cell_width, bh = s->h * cell_height;
-    unsigned vw = bw * 3 > bh * 4 ? bh * 4 / 3 : bw;
-    unsigned vh = bh * 4 > bw * 3 ? bw * 3 / 4 : bh;
+    unsigned vw, vh;
+    wm_fit_canvas(bw, bh, &vw, &vh);
     unsigned ox = (bw - vw) / 2, oy = (bh - vh) / 2;
     unsigned first = s->left * cell_width, end = first + s->count * cell_width;
     unsigned top = s->row * cell_height, bottom = top + cell_height;
@@ -131,7 +184,7 @@ static int raster(const struct wm_raster *s)
     if (first >= end || top >= bottom)
         return 0;
     for (unsigned i = 0; i < s->count; ++i)
-        shadow[s->y + s->row][s->x + s->left + i].glyph = 255;
+        shadow[s->y + s->row][s->x + s->left + i].cursor = UINT16_MAX;
     for (unsigned y = top; y < bottom; ++y) {
         volatile uint32_t *dst = screen.pixels + (offset_y + s->y * cell_height + y) * screen.pitch +
                                  offset_x + s->x * cell_width;
@@ -145,4 +198,22 @@ static int raster(const struct wm_raster *s)
             dst[x] = x - ox < vw ? pixel_color(s->palette[src[(x - ox) * WM_WIDTH / vw]]) : 0;
     }
     return 0;
+}
+
+/* Refresh saved pixels only for spans that actually intersect the pointer. */
+static int blit(const struct wm_span *s)
+{
+    int hit = s && intersects_pointer(s->x, s->y, s->count);
+    if (hit) pointer_pixels(0);
+    int result = blit_cells(s);
+    if (hit) pointer_pixels(1);
+    return result;
+}
+static int raster(const struct wm_raster *s)
+{
+    int hit = s && intersects_pointer(s->x + s->left, s->y + s->row, s->count);
+    if (hit) pointer_pixels(0);
+    int result = raster_cells_span(s);
+    if (hit) pointer_pixels(1);
+    return result;
 }

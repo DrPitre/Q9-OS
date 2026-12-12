@@ -7,12 +7,19 @@
 extern unsigned char descriptor_module[],descriptor_end[],scf_module[],scf_end[],mux_module[],mux_end[],control_module[],control_end[];
 extern int q9a_ioman_start(void *,size_t,const struct q9a_io_dependencies *,struct q9a_io_ops *);
 static unsigned char io_state[Q9A_IO_STATE_SIZE] __attribute__((aligned(16)));
-static unsigned char heap[131072] __attribute__((aligned(4096)));
+static unsigned char heap[524288] __attribute__((aligned(4096)));
 static unsigned char control_data[4096] __attribute__((aligned(4096)));
 static size_t used;
 static unsigned starts[3],reads[3],writes[3],statuses,instances;
 static uint64_t input_ceiling;
 static Q9X_ModuleInfo desc_info,scf_info,mux_info,control_info;
+#include "../../../../driver/video/winman/window.h"
+#define MODULE(name) extern unsigned char name##_module[],name##_end[]
+MODULE(winman); MODULE(term); MODULE(t0); MODULE(w2); MODULE(w3); MODULE(w4);
+static unsigned char wm_data[98304] __attribute__((aligned(4096)));
+static Q9X_ModuleInfo wm_info;
+static unsigned frames;
+static int event=-1;
 static unsigned char fake_images[3][96];
 static void *allocate(size_t size)
 { size=(size+15)&~(size_t)15;if(size>sizeof(heap)-used) return 0;void *p=heap+used;used+=size;return p; }
@@ -22,6 +29,13 @@ static int64_t fake(void *ctx,uint64_t op,uintptr_t a,uintptr_t b)
 {
     unsigned n=(unsigned)(uintptr_t)ctx-1;(void)b;
     if(op==Q9D_START) {starts[n]++;return ((struct q9a_driver_services *)a)->abi==Q9A_DRIVER_ABI?0:-1;}
+    if(op==Q9D_GRID && n==1) return (48<<16)|128;
+    if(op==Q9D_BLIT && n==1) {
+        const struct wm_span *s=(void *)a;
+        if(b!=sizeof(*s) || s->x+s->count>128 || s->y>=48) return -1;
+        frames++;return 0;
+    }
+    if(op==Q9D_READ && n==0 && event>=0) {int c=event;event=-1;return c;}
     if(op==Q9D_READ) return reads[n]++? -1:n==0?'k':'u';
     if(op==Q9D_WRITE) {writes[n]++;return 0;}
     if(op==Q9D_STATUS) {statuses++;unsigned char *p=(void *)a;for(size_t i=0;i<b;i++) p[i]=0;return 0;}
@@ -33,13 +47,25 @@ static struct q9a_module_view view(unsigned char *image,unsigned char *end,Q9X_M
 static int link(void *ctx,const char *name,unsigned type,struct q9a_module_view *out)
 {
     (void)ctx;
-    if(type==15 && equal(name,"ttyx")) *out=view(descriptor_module,descriptor_end,&desc_info);
+    if(type==15) {
+        struct {const char *name;unsigned char *start,*end;} descriptors[]={
+            {"term",term_module,term_end},{"t0",t0_module,t0_end},{"w2",w2_module,w2_end},
+            {"w3",w3_module,w3_end},{"w4",w4_module,w4_end}};
+        for(unsigned i=0;i<5;i++) if(equal(name,descriptors[i].name)) {
+            Q9X_ModuleInfo info;
+            unsigned char *start=descriptors[i].start,*end=descriptors[i].end;
+            if(Q9X_ValidateModule(start,end-start,&info)) return -205;
+            *out=view(start,end,&info);return 0;
+        }
+    }
+    if(type==14 && equal(name,"winman")) *out=view(winman_module,winman_end,&wm_info);
+    else if(type==15 && equal(name,"ttyx")) *out=view(descriptor_module,descriptor_end,&desc_info);
     else if(type==13 && equal(name,"scf")) *out=view(scf_module,scf_end,&scf_info);
     else if(type==14 && equal(name,"scpicns")) *out=view(mux_module,mux_end,&mux_info);
-    else if(type==14 && equal(name,"servicex")) *out=view(control_module,control_end,&control_info);
-    else if(type==14 && equal(name,"inputx")) *out=(struct q9a_module_view){fake_images[0],96,88,92};
-    else if(type==14 && equal(name,"outputx")) *out=(struct q9a_module_view){fake_images[1],96,88,92};
-    else if(type==14 && equal(name,"mirrorx")) *out=(struct q9a_module_view){fake_images[2],96,88,92};
+    else if(type==14 && (equal(name,"servicex") || equal(name,"maintpi"))) *out=view(control_module,control_end,&control_info);
+    else if(type==14 && (equal(name,"inputx") || equal(name,"usbhost"))) *out=(struct q9a_module_view){fake_images[0],96,88,92};
+    else if(type==14 && (equal(name,"outputx") || equal(name,"vidpi"))) *out=(struct q9a_module_view){fake_images[1],96,88,92};
+    else if(type==14 && (equal(name,"mirrorx") || equal(name,"usbdev"))) *out=(struct q9a_module_view){fake_images[2],96,88,92};
     else return -221;
     return 0;
 }
@@ -47,7 +73,11 @@ static void unlink(void *ctx,const struct q9a_module_view *v) {(void)ctx;(void)v
 static int instantiate(void *ctx,const struct q9a_module_view *v,uint64_t ceiling,struct q9a_native_allocation *out)
 {
     (void)ctx;instances++;
-    if(v->image==control_module) {
+    if(v->image==winman_module) {
+        if(!q9a_driver_profile(winman_module,&wm_info) ||
+           !q9a_data_initialize(winman_module,&wm_info,wm_data,sizeof(wm_data),(uintptr_t)winman_module,(uintptr_t)wm_data)) return -205;
+        out->instance=(struct q9a_driver_instance){wm_data,(q9a_driver_entry)(uintptr_t)(winman_module+wm_info.exec_offset)};
+    } else if(v->image==control_module) {
         if(!q9a_driver_profile(control_module,&control_info) ||
            !q9a_data_initialize(control_module,&control_info,control_data,sizeof(control_data),(uintptr_t)control_module,(uintptr_t)control_data)) return -205;
         out->instance=(struct q9a_driver_instance){control_data,(q9a_driver_entry)(uintptr_t)(control_module+control_info.exec_offset)};
@@ -62,7 +92,7 @@ static unsigned acquisitions;
 static int unavailable(void *ctx,const char *name,unsigned type,uint64_t ceiling,struct q9a_driver_instance *out)
 {
     (void)ctx;(void)ceiling;(void)out;
-    if(type==14 && equal(name,"outputx")) acquisitions++;
+    if(type==14 && (equal(name,"outputx") || equal(name,"vidpi"))) acquisitions++;
     return -221;
 }
 static int quiet(void *ctx,const struct q9a_driver_instance *keep,size_t count)
@@ -97,13 +127,29 @@ int test(void)
     if(instances!=4 || input_ceiling!=0x40000000 || starts[0]!=1 || starts[1]!=1 || starts[2]!=1) return 4;
     unsigned char c=0;
     if(dispatch(Q9A_I_READ,path,&c,1,0)!=1 || c!='k') return 5;
-    if(dispatch(Q9A_I_READ,path,&c,1,0)!=1 || c!='u') return 6;
-    if(dispatch(Q9A_I_WRITE,path,"x",1,0)!=1 || writes[1]!=1 || writes[2]!=1) return 7;
-    io.diagnostic(io_state,'d');if(writes[1]!=2 || writes[2]!=2) return 8;
+    if(dispatch(Q9A_I_READ,path,&c,1,0)!=Q9A_IO_AGAIN || reads[2]) return 6;
+    if(dispatch(Q9A_I_WRITE,path,"x",1,0)!=1 || writes[1]!=1 || writes[2]!=0) return 7;
+    io.diagnostic(io_state,'d');if(writes[1]!=2 || writes[2]!=0) return 8;
     if(io.control(io_state,3) || statuses!=1 || writes[1]<=2) return 9;
     if(io.control(io_state,2)!=-1) return 10; /* No firmware context in this test. */
     if(dispatch(Q9A_I_CLOSE,path,0,0,0)) return 11;
     path=dispatch(Q9A_I_OPEN,0,"/ttyx",0,3);if(path<0 || instances!=4) return 12;
     uint64_t saved;__asm__ volatile("mov %0,x28":"=r"(saved));if(saved!=0x1234) return 13;
+    io.exit(io_state,1);
+    if(Q9X_ValidateModule(winman_module,winman_end-winman_module,&wm_info)) return 16;
+    if(q9a_ioman_start(io_state,sizeof(io_state),&deps,&io) || io.fork(io_state,1,0,"/dd",0)) return 17;
+    const char *paths[]={"/term","/t0","/w2","/w3","/w4","/w1"};
+    for(unsigned i=0;i<6;i++) {
+        if(dispatch(Q9A_I_OPEN,0,(void *)paths[i],0,3)!=i) return 18+i;
+    }
+    if(!frames || starts[0]!=2 || starts[1]!=2) return 24;
+    if(dispatch(Q9A_I_GETSTT,5,0,0,Q9A_SS_WSIZE)!=((22<<16)|62)) return 25;
+    event=WM_FIRST+3;io.poll(io_state);
+    event='z';io.poll(io_state);
+    if(dispatch(Q9A_I_READ,0,&c,1,0)!=Q9A_IO_AGAIN ||
+       dispatch(Q9A_I_READ,4,&c,1,0)!=1 || c!='z') return 26;
+    if(dispatch(Q9A_I_READ,1,&c,1,0)!=1 || c!='u') return 27;
+    writes[2]=0;
+    if(dispatch(Q9A_I_WRITE,2,"abc",3,0)!=3 || writes[2]) return 28;
     io.exit(io_state,1);return 0;
 }

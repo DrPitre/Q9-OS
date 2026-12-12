@@ -2,7 +2,7 @@
   "name": "term",
   "manager": "scf",
   "driver": "scpicns",
-  "port": 0,
+  "port": 1,
   "irq": 0,
   "mode": 3,
   "baud": 0,

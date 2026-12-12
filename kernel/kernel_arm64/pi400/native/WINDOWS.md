@@ -1,0 +1,96 @@
+# Pi 400 text windows
+
+The Pi boots into a four-pane HDMI grid. `/term` and `/w1` open the same
+SCF terminal. The CR-terminated `/dd/SYS/startup` procedure starts shells on
+`/t0`, `/w2`, `/w3` and `/w4`. USB serial remains independent. Leave these
+shells running while testing. If a secondary shell exits, restart it from
+another prompt with, for example, `q9sh <>>>/w2 &`.
+
+## Try the procedures
+
+After [installing the complete SD build](INSTALL.md), run the following
+commands one at a time. They are Q9 procedure files in `/dd/CMDS`. Run them
+from the serial shell to keep the controlling prompt visible, or use the
+HDMI shell on `/w1`. Press Return to refresh a cleared prompt on another
+pane. The procedures change screen contents and layouts without starting
+more shells.
+
+| Command | Expected HDMI result |
+| --- | --- |
+| `wgrid` | Four labeled panes in different colors. Use Alt-F1 through Alt-F4 and type in each. |
+| `wscroll` | 30 numbered lines scroll in the second pane. The message in the first stays in place. |
+| `whoriz` | Two full-width panes, top and bottom. |
+| `wvert` | Two full-height panes, left and right. |
+| `wdev` | A command pane, process listing and wide memory report. |
+| `wstack` | Four overlapping windows. Switch focus to bring one to the front. |
+| `w40`, `w80`, `w128` | Borderless full screen at 40×24, 80×24 or 128×48. |
+| `wcolors` | 80-column sample of colors, reverse video, underline and blink. |
+| `wreset` | Reset colors and attributes, clear all four panes and select the first. |
+
+The four grid panes each occupy 64×24 cells including a one-cell border,
+leaving **62×22** for text. The 40×24 and 80×24 modes use the entire text
+area. On a 1024×768 display the font scales to 24×32 or 12×32 pixels, with
+32 pixels of margin on each side. Switching modes keeps the HDMI signal
+unchanged. Resizing clips existing lines and may scroll the cursor into
+view. It does not reflow text. Programs with wide tables work best maximized.
+
+## Keyboard
+
+| Keys | Action |
+| --- | --- |
+| Alt-F1 through Alt-F4 | Focus a pane. In split layouts, F1/F2 and F3/F4 select the two pairs. |
+| Clear or Home | Next window, wrapping from 4 to 1 |
+| Shift-Clear or Shift-Home | Previous window, wrapping from 1 to 4 |
+| Alt-Tab or Alt-Shift-Tab | Next or previous window |
+| Alt-arrows | Move focus in the grid or switch the split pane |
+| Alt-Enter | Maximize or restore |
+| Alt-G, Alt-H, Alt-V, Alt-D | Grid, horizontal split, vertical split, development layout |
+| Alt-4, Alt-8, Alt-1 | 40, 80 or 128 columns, full screen |
+
+## Commands and output bytes
+
+`window /w2 select` changes focus. `window /w1 size` prints usable columns and
+rows via I$GetStt (`Q9A_SS_WSIZE`, columns in the low 16 bits). Use
+`window /w1 12 4 80 24` to place and clear a window at zero-based column
+12, row 4 with an 80×24 outer rectangle. A window must fit within the
+native grid. A layout command such as `window /w1 grid` restores tiling.
+
+`display` writes hexadecimal bytes with I$Write. Use an explicit path from
+serial, e.g. `display 1b 32 02 1b 33 00 0c <>/w2`. Each window has its own
+parser, 16 palette slots, cursor and keyboard queue. Send a complete
+sequence in one write when multiple processes share a window.
+
+| Hex bytes | Meaning |
+| --- | --- |
+| 01, 02 x y | Home, or move to column and row encoded with a 0x20 bias |
+| 03, 04, 0B, 0C | Erase line, to end of line, to end of screen, clear and home |
+| 05 20, 05 21 | Hide or show cursor |
+| 06, 08, 09, 0A, 0D | Right, left, up, down, carriage return |
+| 1B 20 00 x y w h fg bg | Define a bordered rectangle in the native grid |
+| 1B 20 type 00 00 w 18 fg bg border | Full screen for type 01 with width 28 hex or type 02 with width 50 hex |
+| 1B 21, 1B 24 | Select or hide the target window. Hiding keeps its shell alive. |
+| 1B 30, 1B 31 slot color | Reset palette or set a six-bit RGB palette value |
+| 1B 32 n, 1B 33 n, 1B 34 n | Foreground, background or active border slot |
+| 1F 20/21, 1F 22/23, 1F 24/25 | Reverse, underline or blink on/off |
+| 1B 70 n | Q9 extension. Values 0–6 select grid, horizontal, vertical, development, 128, 80 or 40 columns. |
+
+These are text display functions. Graphics, fonts and the complete CoWin
+interface are outside this implementation.
+
+## Verification
+
+From `kernel/kernel_arm64` with the Pi build dependencies on PATH and
+`Q9_TOOLS_ROOT` and `Q9_TINYUSB_ROOT` configured, run:
+
+```sh
+Q9A_BOARD=pi400 Q9A_BOOT_SOURCE=sd sh build.sh build/pi400-windows
+python3 tests/windows_test.py build/pi400-windows
+python3 tests/io/bindings_test.py build/pi400-windows
+python3 tests/boot/boot_test.py build/pi400-windows/q9boot
+python3 tests/install/install_test.py build/pi400-windows
+```
+
+The host test exercises HID reports, the window manager and a simulated
+framebuffer. It runs the demo files through the command parsers with mock
+I/O. The ARM64 test runs packaged modules with simulated hardware in QEMU.
+Use the procedures above to check actual HDMI, keyboard and Q9 shell behavior.

@@ -34,7 +34,10 @@ struct q9a_device_environment {
     int (*quiesce)(void *,const struct q9a_driver_instance *,size_t);
     struct q9a_driver_services services;
     const void *boot_context;
+    /* Optional secondary pathname for the same SCF state (32 bytes plus NUL). */
+    char *alias;
 };
+#define Q9A_CONSOLE_POLL 0x10000U
 typedef int (*q9a_char_init)(void *, size_t, const struct q9a_device_config *, struct q9a_char_ops *, const struct q9a_device_environment *);
 struct q9a_file_ops {
     uint32_t abi;

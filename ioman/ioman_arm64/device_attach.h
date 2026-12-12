@@ -66,7 +66,7 @@ static int attach_device(struct state *s, const char *pathname)
         if(!console->driver_state || !console->manager_state) goto invalid;
         q9a_char_init init_driver=(q9a_char_init)(uintptr_t)(driver.image+driver.entry);
         struct q9a_device_environment environment={&descriptor,s,native_acquire,native_quiesce,
-            deps->services,deps->boot_context};
+            deps->services,deps->boot_context,console->alias};
         struct q9a_char_ops chars={0};
         if(init_driver(console->driver_state,console->driver_size,&config.device,&chars,&environment) || chars.abi!=Q9A_IO_ABI ||
             chars.state!=console->driver_state || !callable(&driver,(uintptr_t)chars.read) || !callable(&driver,(uintptr_t)chars.write) ||

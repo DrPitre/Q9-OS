@@ -113,6 +113,7 @@ struct q9a_rename { char old_name[64], new_name[64]; };
 #define Q9A_SS_FD 0x0fU
 #define Q9A_SS_FDINFO 0x20U
 struct q9a_fd_info { uint32_t id; unsigned char fd[256]; };
+#define Q9A_SS_WSIZE 0x5749U /* columns in low half, rows in high half */
 #define Q9A_SS_PATHOPT 0U /* native path-option buffer */
 #define Q9A_WRITE 0xF0
 #define Q9A_TICKS 0xF1

@@ -52,6 +52,7 @@ groups={
  'maintpi':[maintenance/'maintenance.c',maintenance/'update.c',native/'update_format.c',native/'update_jump.S',native/'memory.c',native/'firmware.c',common],
  'fatfm':[fat/'fatfm.c',fat/'string.c',fat/'vendor/ff.c',fat/'vendor/ffunicode.c',common],
  'sdpi':[repo/'driver/block/pi400/device.c',repo/'driver/block/pi400/sdhost.c',common],
+ 'winman':[video.parent/'winman/winman.c',common],
  'vidpi':[video/'display.c',video/'framebuffer.c',common],
  'usbhost':[usb/'pi400/keyboard.c',usb/'pi400/pcie.c',usb/'host/bus.c',usb/'host/keyboard.c',usb/'xhci/xhci.c',common],
  'usbdev':[usb/'pi400/device.c',*[tiny/'src'/p for p in ['tusb.c','common/tusb_fifo.c','device/usbd.c',

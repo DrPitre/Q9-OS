@@ -138,6 +138,14 @@ static int64_t dispatch(void *ctx, const struct q9a_io_request *r)
             int error=resolve(name,r->argument & Q9A_MODE_EXEC ? p->directories[1]->text : p->directories[0]->text,
                               (const char *)(uintptr_t)r->buffer);
             if(error) return error;
+            /* Resolve driver aliases before opening so all paths share the
+               same SCF reader, options and cancellation bookkeeping. */
+            for(unsigned i=0;i<s->console_count;i++) {
+                struct console_device *c=&s->consoles[i];
+                if(c->alias[0] && same_text(c->alias,name)) {
+                    memcpy(name,c->name,sizeof(c->name));break;
+                }
+            }
             error = attach_device(s, name);
             if (error) return error;
             s->opening_mode = (unsigned int)r->argument & ~(Q9A_MODE_EXCL | Q9A_MODE_APPEND);

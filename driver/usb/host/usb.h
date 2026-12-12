@@ -41,7 +41,7 @@ struct q9_usb_device {
 struct q9_usb_bus {
  struct q9_usb_controller hc;
  struct q9_usb_device devices[Q9_USB_DEVICES];
- unsigned char queue[Q9_USB_QUEUE];unsigned int head,tail,dropped;
+ unsigned window_keys;uint16_t queue[Q9_USB_QUEUE];unsigned int head,tail,dropped;
  uint32_t next_scan;unsigned int polling,errors;
 };
 int q9_usb_init(struct q9_usb_bus *,const struct q9_usb_controller *);

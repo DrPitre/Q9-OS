@@ -28,6 +28,12 @@ static void write_byte(void *ctx,unsigned char c)
     const struct q9a_driver_instance *output=s->devices.output.entry?&s->devices.output:&s->devices.mirror;
     (void)q9a_driver_call(output,Q9D_WRITE,c,0);
 }
+static void write_span(void *ctx,const unsigned char *bytes,unsigned int count)
+{
+    struct state *s=ctx;
+    struct q9a_output_span span={bytes,count};
+    q9a_driver_call(&s->winman,Q9D_WRITE_SPAN,(uintptr_t)&span,s->window-1);
+}
 static int control(void *ctx,uint32_t operation)
 {
     struct state *s=ctx;
@@ -100,5 +106,5 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
         if(error) return error;
     }
     if(s->window && q9a_driver_call(&s->winman,Q9D_GRID,0,s->window-1)<=0) return -205;
-    *ops=(struct q9a_char_ops){Q9A_IO_ABI,ctx,read_byte,write_byte,control};return 0;
+    *ops=(struct q9a_char_ops){Q9A_IO_ABI,ctx,read_byte,write_byte,control,s->window?write_span:0};return 0;
 }

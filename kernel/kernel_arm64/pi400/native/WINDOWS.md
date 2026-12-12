@@ -1,4 +1,4 @@
-# Pi 400 text windows
+# Pi 400 text and graphics windows
 
 The Pi boots to a single full-screen **80×24** HDMI shell on `/term`.
 `/w1` is an alias for that terminal. The CR-terminated `/dd/SYS/startup`
@@ -28,6 +28,7 @@ more shells.
 
 | Command | Expected HDMI result |
 | --- | --- |
+| `wgfx` | Mixed grid with text controls, a 16-color lighthouse scene and a 256-color Mandelbrot set. |
 | `wgrid` | Four labeled panes with navy, dark green, burgundy and purple backgrounds. Use Alt-F1 through Alt-F4 to select a pane. |
 | `wscroll` | 30 numbered lines scroll in the second pane. The message in the first stays in place. |
 | `whoriz` | Two full-width panes, top and bottom. |
@@ -54,6 +55,7 @@ view. It does not reflow text. Programs with wide tables work best maximized.
 | Ctrl-Left or Shift-Clear | Previous window, wrapping from 1 to 4 |
 | Alt-Tab or Alt-Shift-Tab | Next or previous window |
 | Alt-arrows | Move focus in the grid or switch the split pane |
+| Alt-T | Abort a partial graphics transfer and return the focused pane to text |
 | Alt-Enter | Maximize or restore |
 | Alt-G, Alt-H, Alt-V, Alt-D | Grid, horizontal split, vertical split, development layout |
 | Alt-4, Alt-8, Alt-1 | 40, 80 or 128 columns, full screen |
@@ -85,8 +87,62 @@ sequence in one write when multiple processes share a window.
 | 1F 20/21, 1F 22/23, 1F 24/25 | Reverse, underline or blink on/off |
 | 1B 70 n | Q9 extension. Values 0–6 select grid, horizontal, vertical, development, 128, 80 or 40 columns. |
 
-These are text display functions. Graphics, fonts and the complete CoWin
-interface are outside this implementation.
+## Graphics windows
+
+Run `wgfx` from `/term`. It writes to all four panes and returns immediately.
+Use Alt-F2 or Alt-F3, then Alt-Enter to enlarge a picture. Alt-Enter again
+restores the grid. Return to the shell with Alt-F1 and run `wreset` to
+clear the demo. The demo opens no new shells.
+
+To draw a yellow circle with a blue interior on the second pane, run
+
+```sh
+window /w1 grid
+window /w2 g1
+display 1b 78 00 a0 64 32 0e 1b 7c 00 a0 64 01 1b 7a <>/w2
+```
+
+Use `window /w2 text` to reveal its text buffer. Any window can switch
+modes independently. Entering G1 or G2 starts a fresh 320×200 canvas with
+16 or 256 palette entries. The Pi scales it into a centered 4:3 viewport
+using nearest-neighbor sampling. Moving, covering and maximizing a window
+preserve its pixels. Text output continues to update the underlying text
+buffer. `window size` always reports text cells.
+
+Use raw I$Write for binary data. Each Q9 graphics extension begins with
+hex 1B. All arguments are unsigned bytes except x, x2 and width, which
+are 16-bit big-endian. The origin is at the top left. A color is a palette
+index. G1 uses the low four bits. The initial 16 entries come from the
+text palette. Higher entries use RGB332.
+
+| Hex bytes | Operation |
+|---|---|
+| 1B 71 mode | 00 text, 01 G1, 02 G2 |
+| 1B 72 index red green blue | Set one graphics palette entry with 8-bit channels |
+| 1B 73 color | Clear canvas |
+| 1B 74 x y color | Point |
+| 1B 75 x y x2 y2 color | Line |
+| 1B 76 x y x2 y2 color | Outline rectangle |
+| 1B 77 x y x2 y2 color | Filled rectangle |
+| 1B 78 x y radius color | Circle outline |
+| 1B 79 x y width height data | Upload a row-major block of width × height indices |
+| 1B 7A | Present pending graphics and palette changes |
+| 1B 7B x y character color | Draw a transparent 8×8 ASCII glyph |
+| 1B 7C x y color | Four-connected flood fill |
+
+Line and rectangle endpoints must be inside the canvas and are inclusive.
+Blocks accept widths 1–320 and heights 1–200. The receiver consumes the
+entire valid block even when its right or bottom edge is clipped. Payload
+bytes are literal, including CR, NUL and Escape. Use a single writer per
+pane during a transfer. Alt-T resets the parser if a writer stops midway.
+
+Each pane reserves two 64,000-byte buffers with one byte per pixel in both
+modes. Present copies the changed bounding rectangle to the displayed buffer.
+The compositor clips to visible spans, so even a focus change cannot expose
+unfinished drawing. Presentation is synchronous without vertical sync.
+The focused window receives keyboard input. Raw arrow sequences are ESC [
+followed by A/B/C/D. In graphics mode F1–F12 send ESC [ followed by
+11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23 or 24 and a tilde.
 
 ## Verification
 
@@ -94,11 +150,11 @@ From `kernel/kernel_arm64` with the Pi build dependencies on PATH and
 `Q9_TOOLS_ROOT` and `Q9_TINYUSB_ROOT` configured, run:
 
 ```sh
-Q9A_BOARD=pi400 Q9A_BOOT_SOURCE=sd sh build.sh build/pi400-windows
-python3 tests/windows_test.py build/pi400-windows
-python3 tests/io/bindings_test.py build/pi400-windows
-python3 tests/boot/boot_test.py build/pi400-windows/q9boot
-python3 tests/install/install_test.py build/pi400-windows
+Q9A_BOARD=pi400 Q9A_BOOT_SOURCE=sd sh build.sh build/pi400-graphics
+python3 tests/windows_test.py build/pi400-graphics
+python3 tests/io/bindings_test.py build/pi400-graphics
+python3 tests/boot/boot_test.py build/pi400-graphics/q9boot
+python3 tests/install/install_test.py build/pi400-graphics
 ```
 
 The host test exercises HID reports, the window manager and a simulated

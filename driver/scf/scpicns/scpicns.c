@@ -2,12 +2,12 @@
 #include "io.h"
 #include "abi.h"
 #include "descriptor.h"
-#include "../../video/winman/window.h"
+#include "../../video/winman/defaults.h"
 struct state {
     struct q9a_console_devices devices;
     struct q9a_driver_instance control,winman,physical;
     unsigned window;
-    uint64_t blink_period, cycles_per_ms;
+    uint64_t cycles_per_ms;
     void *context;
     int (*quiesce)(void *,const struct q9a_driver_instance *,size_t);
     unsigned attempted;
@@ -42,7 +42,7 @@ static int control(void *ctx,uint32_t operation)
         if(s->window!=1) return 0;
         uint64_t now;
         __asm__ volatile("mrs %0,cntpct_el0":"=r"(now));
-        return (int)q9a_driver_call(&s->winman,Q9D_POLL,(now/s->blink_period)&1,now/s->cycles_per_ms);
+        return (int)q9a_driver_call(&s->winman,Q9D_POLL,0,now/s->cycles_per_ms);
     }
     if(operation==Q9A_SS_READY) {
         if(!s->window) return -208;
@@ -167,7 +167,6 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
                 s->physical=s->devices.output;s->devices.output=s->winman;
                 uint64_t hz;
                 __asm__ volatile("mrs %0,cntfrq_el0":"=r"(hz));
-                s->blink_period=hz/2+1;
                 s->cycles_per_ms=hz>=1000?hz/1000:1;
                 if(environment->alias) memcpy(environment->alias,"/w1",4);
             }
@@ -176,15 +175,7 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
         } else error=(int)q9a_driver_call(instances[i],Q9D_START,(uintptr_t)&environment->services,0);
         if(error) return error;
     }
-    if(!descriptor.window.type && s->window>1 && s->window<=WM_BASE) {
-        unsigned x=(s->window-1)%WM_ACROSS, y=(s->window-1)/WM_ACROSS;
-        unsigned left=x*WM_COLS/WM_ACROSS, height=WM_ROWS/WM_DOWN_COUNT;
-        descriptor.window=(struct q9a_window_defaults){255,left,y*height,
-            (x+1)*WM_COLS/WM_ACROSS-left,height,15,0,11,0,0xcc01};
-    } else if(!descriptor.window.type && s->window>WM_BASE) {
-        unsigned offset=(s->window-WM_BASE)*3;
-        descriptor.window=(struct q9a_window_defaults){255,offset,offset,64,24,15,0,11,0,0xcc01};
-    }
+    if(s->window) wm_grid_fallback(&descriptor.window, s->window - 1);
     if(s->window && descriptor.window.type &&
        q9a_driver_call(&s->winman,Q9D_WINDOW_DEFAULTS,(uintptr_t)&descriptor.window,s->window-1)) return -225;
     if(s->window && q9a_driver_call(&s->winman,Q9D_GRID,0,s->window-1)<=0) return -205;

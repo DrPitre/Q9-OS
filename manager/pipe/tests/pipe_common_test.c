@@ -59,5 +59,31 @@ int main(void)
     assert(ops.open(state,"abcdefghijklmnopqrstuvwxyz123",3,&path)==-215);
     assert(ops.open(state,"bad/name",3,&path)==-215);
     assert(ops.open(state,"name",0x81,&path)==-203);
+    assert(!ops.open(state,"retry",3,&path));
+    assert(!ops.reference(state,path,1));
+    read=job(path,Q9P_READ,output,1);
+    assert(q9_pipe_try(state,&read)==Q9_PIPE_AGAIN);
+    q9_pipe_discard_unused(state);
+    write=job(path,Q9P_WRITE,input,32);
+    assert(q9_pipe_try(state,&write)==32 && !read.done);
+    assert(q9_pipe_try(state,&read)==1 && output[0]==input[0]);
+    assert(!ops.reference(state,path,-1) && !ops.close(state,path) && bytes);
+    /* A path shared by two processes (a shell and the child it started with the pipe as its
+     * input): the reader waits while the other image is still open; when the I/O manager has
+     * only lowered its image count (Q9_PD_LAST_CLOSE), the next request with the new count
+     * sees end of file. */
+    {
+        uint32_t shared;unsigned char byte;
+        assert(!ops.open(state,"",3,&shared) && !q9_pipe_users(state,shared,2));
+        struct q9_pipe_job wait=job(shared,Q9P_READ,&byte,1);
+        assert(q9_pipe_try(state,&wait)==Q9_PIPE_AGAIN);
+        assert(!q9_pipe_users(state,shared,1));
+        wait=job(shared,Q9P_READ,&byte,1);
+        assert(q9_pipe_try(state,&wait)==-211);
+        assert(q9_pipe_users(state,shared,0)==-201 && q9_pipe_users(state,Q9_PIPE_PATHS,1)==-201);
+        assert(!ops.close(state,shared));
+    }
+    q9_pipe_discard_unused(state);
+    assert(!bytes && !allocations);
     free(state);return 0;
 }

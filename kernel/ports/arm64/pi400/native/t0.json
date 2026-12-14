@@ -1,0 +1,19 @@
+{
+  "name": "t0",
+  "manager": "scf",
+  "driver": "scpicns",
+  "port": 0,
+  "irq": 0,
+  "mode": 3,
+  "baud": 0,
+  "clock": 0,
+  "path_options": "console",
+  "bindings": {
+    "input": {
+      "module": "usbdev"
+    },
+    "output": {
+      "module": "usbdev"
+    }
+  }
+}

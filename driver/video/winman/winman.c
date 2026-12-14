@@ -1,16 +1,15 @@
 /* Independent text and graphics surfaces. Only the display backend touches pixels. */
-#include "window.h"
-#include "abi.h"
-#include "io.h"
+#include "defaults.h"
+#include "../../../include/q9io_abi.h"
 #include "graphics.h"
-#include "drivers/native.h"
+#include "../../../include/q9driver.h"
 
 struct window {
     struct wm_cell text[WM_ROWS][WM_COLS];
     unsigned press_sequence, press_x, press_y;
     struct rect box;
     uint32_t palette[16], background[16];
-    unsigned col, row, fg, bg, border, visible, cursor, reverse, style, hidden;
+    unsigned col, row, fg, bg, border, visible, cursor, cursor_ms, reverse, style, hidden;
     unsigned pointer, font, prefix, command, need, used;
     struct q9a_window_defaults initial;
     unsigned ended, detached, depth, minimized, maximized, owner, closing, gain, muted;
@@ -21,24 +20,34 @@ struct window {
     struct {
         struct rect area, box;
         unsigned col, row, fg, bg, style, reverse, key;
-        unsigned text_x, logic, scale, pattern, transparent, proportional, font, pointer, visible, cursor;
+        unsigned text_x, logic, scale, pattern, transparent, proportional, font, pointer, visible, cursor, cursor_ms;
         int pen_x, pen_y;
     } overlays[8];
     unsigned text_x, screen, logic, scale, pattern, protect, transparent, proportional;
     int pen_x, pen_y;
     unsigned char title[12];
     unsigned char args[12], queue[256];
-    uint8_t head, tail;
+    uint8_t head, tail, after_cr, wrapped;
 };
 static struct window windows[WM_COUNT];
 static struct q9a_console_devices devices;
+static unsigned keyboard_only, preserve_primary;
 static unsigned return_columns;
 static unsigned cols, rows, focus, layout, previous, started, native_cols, native_rows;
-static unsigned blink_off, has_blink;
+enum { BLINK_MS = 500 };
+static unsigned blink_off, has_blink, cursor_off, cursor_focus = WM_COUNT;
+static uint32_t cursor_epoch;
 static struct rect saved[WM_COUNT];
 static unsigned saved_hidden[WM_COUNT];
 static unsigned order[WM_COUNT], units = WM_BASE;
 static uint64_t switch_until, clock_ms;
+static void restart_cursor(unsigned id)
+{
+    if (id != focus) return;
+    cursor_epoch = (uint32_t)clock_ms;
+    cursor_focus = id;
+    cursor_off = 0;
+}
 static unsigned across(void) { return units > WM_BASE ? 6 : WM_ACROSS; }
 enum { GRID, HORIZONTAL, VERTICAL, DEVELOPMENT, FULL, CUSTOM, MOSAIC };
 static const uint32_t defaults[16] = {0x000000, 0x2040b0, 0x20b040, 0x20b0b0, 0xc03030, 0xb040b0,
@@ -117,10 +126,10 @@ static void paint(unsigned id, unsigned y, unsigned left, unsigned right)
                 edges |= (y ? WM_LINE_N : 0) | (y + 1 < b.h ? WM_LINE_S : 0);
             line[x] = (struct wm_cell){' ', color, edges};
             unsigned char *title = w->title[0] ? w->title : w->program;
-            unsigned control = !y ? button(id,x) : 0;
+            unsigned control = !keyboard_only && !y ? button(id,x) : 0;
             if (control)
                 line[x] = (struct wm_cell){control, control=='X'||control=='?' ? 12 : color, 0};
-            else if (!y && layout==CUSTOM && b.w>=32 && x+15>=b.w && x+13<=b.w) {
+            else if (!keyboard_only && !y && layout==CUSTOM && b.w>=32 && x+15>=b.w && x+13<=b.w) {
                 unsigned n=w->muted?0:w->gain;
                 unsigned divisor=x+15==b.w?100:x+14==b.w?10:1;
                 line[x]=(struct wm_cell){'0'+n/divisor%10,color,0};
@@ -137,7 +146,7 @@ static void paint(unsigned id, unsigned y, unsigned left, unsigned right)
             line[x] = w->text[y - inset()][x - inset()];
             if (blink_off && (line[x].style & WM_BLINK))
                 line[x].glyph = ' ';
-            if (id == focus && w->visible && w->row + w->area.y + inset() == y && w->col + w->area.x + inset() == x)
+            if (id == focus && w->visible && !cursor_off && w->row + w->area.y + inset() == y && w->col + w->area.x + inset() == x)
                 line[x].style |= WM_CURSOR;
         }
     }
@@ -297,18 +306,22 @@ static int focus_cell(unsigned id, unsigned x, unsigned y)
         return 1;
     return !surfaces[id].mode && w->visible && col == w->col + w->area.x + 1 && row == w->row + w->area.y + 1;
 }
-static void repaint_focus(unsigned old)
+static void repaint_focus(unsigned old, int closing)
 {
     struct rect b = windows[focus].box;
     for (unsigned y = 0; y < rows; ++y) {
         unsigned start = cols;
+        /* A close can expose several windows in the same row. */
+        uint8_t next[WM_COLS];
+        if (closing) map_row(next, y);
         for (unsigned x = 0; x < cols; ++x) {
             unsigned before = owners[y][x];
             /* Raising never changes ownership outside the new top window. */
-            if (x - b.x < b.w && y - b.y < b.h)
+            if (closing) owners[y][x] = next[x];
+            else if (x - b.x < b.w && y - b.y < b.h)
                 owners[y][x] = focus;
             unsigned id = owners[y][x];
-            if (before != id || ((id == old || id == focus) && focus_cell(id, x, y))) {
+            if (before != id || (old != focus && (id == old || id == focus) && focus_cell(id, x, y))) {
                 if (start == cols) start = x;
             } else if (start != cols) {
                 damage(start, y, x - start, 1);
@@ -455,7 +468,7 @@ static void select_window(unsigned id)
     raise_window(id);
     if (minimized) redraw();
     else if (same_layout)
-        repaint_focus(old);
+        repaint_focus(old, 0);
     else
         arrange(layout);
 }
@@ -482,6 +495,8 @@ static void restore_window(unsigned id, int activate)
     w->ended = w->style = w->reverse = 0;
     w->visible = 1;
     w->cursor = 0;
+    w->cursor_ms = BLINK_MS;
+    restart_cursor(id);
     w->fg = d.fg;
     w->bg = d.bg;
     w->border = d.border;
@@ -497,7 +512,14 @@ static void restore_window(unsigned id, int activate)
             unsigned hidden[WM_COUNT], original = cols;
             for (unsigned i = 0; i < WM_COUNT; ++i)
                 hidden[i] = windows[i].hidden;
-            arrange(GRID);
+            /* A temporary redirect should not scroll rows off /term just
+             * because the default grid is two rows shorter than its text. */
+            if (preserve_primary && !focus && cols + 2 <= native_cols && rows + 2 <= native_rows) {
+                windows[0].box = (struct rect){0, 0, cols + 2, rows + 2};
+                layout = CUSTOM;
+            } else {
+                arrange(GRID);
+            }
             for (unsigned i = 0; i < WM_COUNT; ++i)
                 windows[i].hidden = hidden[i];
             if (!focus) return_columns = original;
@@ -621,6 +643,10 @@ static void escape(unsigned id, unsigned prefix, unsigned code)
             w->visible = code & 1;
         else if (code == 0x22)
             w->cursor = 1u + a[0];
+        else if (code == 0x23)
+            w->cursor_ms = 10u * a[0];
+        if (code >= 0x21 && code <= 0x23)
+            restart_cursor(id);
     } else if (prefix == 0x1f) {
         if (code == 0x20 || code == 0x21)
             w->reverse = !(code & 1);
@@ -748,7 +774,9 @@ static void escape(unsigned id, unsigned prefix, unsigned code)
         case 0x21:
             select_window(id);
             return;
-        case 0x24:
+        case 0x24: {
+            unsigned old = focus;
+            int minimized = w->minimized;
             reset_area(w);
             if (transfers[id].pending) release(transfers[id].pending);
             transfers[id]=(struct transfer){0};
@@ -768,8 +796,12 @@ static void escape(unsigned id, unsigned prefix, unsigned code)
                     }
                 }
             }
-            redraw();
+            if (layout == CUSTOM || layout == MOSAIC) {
+                repaint_focus(old, 1);
+                if (minimized || switch_until) damage(0, rows - 1, cols, 1);
+            } else redraw();
             return;
+        }
         case 0x6f: /* Q9 title, padded with NULs */
             for (unsigned i = 0; i < sizeof(w->title); ++i)
                 w->title[i] = a[i] >= 32 && a[i] <= 126 ? a[i] : 0;
@@ -1038,13 +1070,52 @@ static void put_gc(unsigned id, unsigned x, unsigned y)
     mouse.y = (w->box.y + inset()) * ch + (r.y+y) * (w->box.h-2*inset()) * ch / WM_HEIGHT;
     snap_pointer();
 }
-static void poll_input(void)
+/* Use the same millisecond clock on every display. Input restarts only
+ * the focused caret, never the blink attributes of text in other windows. */
+static void poll_blink(uint32_t now, int input)
 {
+    if (input || cursor_focus != focus) {
+        cursor_epoch = now;
+        cursor_focus = focus;
+    }
+    unsigned period = windows[focus].cursor_ms;
+    unsigned off = period && (((now - cursor_epoch) / period) & 1);
+    unsigned changed = off != cursor_off;
+    cursor_off = off;
+    unsigned phase = (now / BLINK_MS) & 1;
+    if (has_blink && phase != blink_off) {
+        blink_off = phase;
+        unsigned pad = inset();
+        for (unsigned i = 0; i < units; ++i) {
+            if (!shown(i) || surfaces[i].mode) continue;
+            const struct window *w = &windows[i];
+            for (unsigned y = 0; y + 2 * pad < w->box.h; ++y) {
+                unsigned x = 0, end = w->box.w - 2 * pad;
+                while (x < end) {
+                    if (!(w->text[y][x].style & WM_BLINK)) { ++x; continue; }
+                    unsigned start = x++;
+                    while (x < end && (w->text[y][x].style & WM_BLINK)) ++x;
+                    compose(w->box.x + pad + start, w->box.y + pad + y, x - start, 1, i);
+                }
+            }
+        }
+    }
+    const struct window *w = &windows[focus];
+    if (changed && w->visible && shown(focus) && !surfaces[focus].mode) {
+        unsigned x = w->area.x + w->col, y = w->area.y + w->row;
+        if (x + 2 * inset() < w->box.w && y + 2 * inset() < w->box.h)
+            compose(w->box.x + inset() + x, w->box.y + inset() + y, 1, 1, focus);
+    }
+}
+static int poll_input(void)
+{
+    int input = 0;
     /* Bound work per scheduler poll even under continuous keyboard traffic. */
     for (unsigned n = 0; n < 32; n++) {
         int c = (int)q9a_driver_call(&devices.input, Q9D_READ, 0, 0);
         if (c < 0)
             break;
+        input = 1;
         /* Function keys are raw input only for the focused graphics surface.
          * Reserve space for the complete sequence before queuing any bytes. */
         if (c >= WM_F1 && c < WM_F1 + 12) {
@@ -1071,6 +1142,7 @@ static void poll_input(void)
             w->head = next;
         }
     }
+    return input;
 }
 int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
 {
@@ -1078,8 +1150,11 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
     if (op == Q9D_START) {
         if (started)
             return 0;
-        if (!a || b != sizeof(devices))
+        if (!a || (b != sizeof(devices) && b != sizeof(struct wm_start)))
             return -1;
+        const struct wm_start *config = b == sizeof(struct wm_start) ? (const void *)a : 0;
+        keyboard_only = config && config->keyboard_only;
+        preserve_primary = config && config->preserve_primary;
         devices = *(const struct q9a_console_devices *)a;
         if (!devices.input.entry || !devices.output.entry)
             return -1;
@@ -1093,10 +1168,10 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
         for (unsigned i = 0; i < WM_COUNT; i++) {
             struct window *w = &windows[i];
             order[i] = i;
+            w->ended = w->detached = i && config && config->attach_on_open;
             reset_palette(w);
-            w->initial = (struct q9a_window_defaults){
-                i ? 255 : 2, i & 1 ? cols / 2 : 0, i & 2 ? rows / 2 : 0,
-                i ? cols / 2 : 80, i ? rows / 2 : 24, 15, 0, 11, 0, 0xcc01};
+            w->initial = i ? wm_text_window(i & 1 ? cols / 2 : 0, i & 2 ? rows / 2 : 0,
+                                            cols / 2, rows / 2, 0) : wm_primary();
             w->scale = 1;
             w->gain=100;
             w->pointer = 0xcc01;
@@ -1104,6 +1179,7 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
             w->border = 11;
             w->visible = 1;
             w->cursor = 0;
+            w->cursor_ms = BLINK_MS;
             clear(w);
         }
         native_cols = cols;
@@ -1139,16 +1215,9 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
             switch_until=0;
             damage(0,rows-1,cols,1);
         }
-        poll_input();
+        int input = poll_input();
         poll_mouse(b);
-        if (has_blink && a != blink_off) {
-            blink_off = a;
-            for (unsigned i = 0; i < WM_COUNT; ++i) {
-                struct rect b = windows[i].box;
-                if (shown(i) && !surfaces[i].mode)
-                    compose(b.x, b.y, b.w, b.h, i);
-            }
-        }
+        poll_blink((uint32_t)b, input);
         return 0;
     }
     if (b >= WM_COUNT)
@@ -1229,6 +1298,27 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
         w->detached=0;
         if (!b || reopen || w->hidden || w->ended)
             restore_window(b, 0);
+        return 0;
+    }
+    if (op == Q9D_WRITE_RECORD) {
+        /* Record-oriented consoles accept CR alone as well as cooked CRLF.
+         * Never translate an escape parameter, GP upload or raster byte. */
+        uint8_t c = a;
+        unsigned paired = w->after_cr && c == 10;
+        w->after_cr = 0;
+        if (paired) return 0;
+        unsigned text = !w->prefix && !transfers[b].remaining && !surfaces[b].remaining;
+        unsigned wrapped = w->wrapped;
+        w->wrapped = 0;
+        if (text && (c == 13 || c == 10)) {
+            const uint8_t newline[] = {13, 10};
+            write_bytes(b, newline, wrapped ? 1 : 2);
+            w->after_cr = c == 13;
+        } else {
+            write_bytes(b, &c, 1);
+            w->wrapped = text && c >= 32 && !w->col;
+        }
+        sync_pointer();
         return 0;
     }
     if (op == Q9D_WRITE) {

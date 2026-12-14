@@ -1,0 +1,1036 @@
+*--------------------------------------------------------------------------------------------------
+* File:         q9os_68k.a
+*
+* Description:  User-state service library of the Q9-System for C programs: one small function
+*               per service (prototypes in q9os.h).
+* Owner:        cla / afoe
+* Version:      0.11
+*
+* This file is part of the Q9-Forge repository. See https://github.com/Q9-Forge.
+*
+* Edition History
+*---------+-----+--------------------------------------------------------------------------+------
+* Date    | Ver.| Description                                                              | By
+*---------+-----+--------------------------------------------------------------------------+------
+* 26-11-26| 0.10| Initial version in Q9-OS                                                 | cla
+* 26-12-12| 0.11| Register convention of Q9-QCC #76: entries <name>, bodies <name>_stk     | afoe
+*---------+-----+--------------------------------------------------------------------------+------
+*
+* Calling convention of QCC (register convention since Q9-QCC #76, docs/ABI_68K.md): C functions
+* have their plain names, the first two 4-byte arguments come in D0/D1, the others on the stack
+* (pushed right to left), the result in D0; a function keeps every other register. The
+* assembler bodies below keep their stack layout under <name>_stk; the entry <name> adapts.
+
+Q9_SVC_LINK     equ     $0000           Q$Link
+Q9_SVC_LOAD     equ     $0001           Q$Load
+Q9_SVC_UNLINK   equ     $0002           Q$UnLink
+Q9_SVC_FORK     equ     $0003           Q$Fork
+Q9_SVC_WAIT     equ     $0004           Q$Wait
+Q9_SVC_EXIT     equ     $0006           Q$Exit
+Q9_SVC_SEND     equ     $0008           Q$Send
+Q9_SVC_SLEEP    equ     $000A           Q$Sleep
+Q9_SVC_SUSER    equ     $001C           Q$SUser
+Q9_SVC_DUP      equ     $0082           Q$Dup
+Q9_SVC_CREATE   equ     $0083           Q$Create
+Q9_SVC_OPEN     equ     $0084           Q$Open
+Q9_SVC_MAKDIR   equ     $0085           Q$MakDir
+Q9_SVC_CHGDIR   equ     $0086           Q$ChgDir
+Q9_SVC_DELETE   equ     $0087           Q$Delete
+Q9_SVC_SEEK     equ     $0088           Q$Seek
+Q9_SVC_READ     equ     $0089           Q$Read
+Q9_SVC_WRITE    equ     $008A           Q$Write
+Q9_SVC_READLN   equ     $008B           Q$ReadLn
+Q9_SVC_WRITLN   equ     $008C           Q$WritLn
+Q9_SVC_GETSTT   equ     $008D           Q$GetStt
+Q9_SVC_SETSTT   equ     $008E           Q$SetStt
+Q9_SVC_CLOSE    equ     $008F           Q$Close
+Q9_SS_OPT       equ     0               status code: path options
+ARG_LAST        equ     48              stack offset of the last argument (below it: 11 saved
+ARG_LAST1       equ     52              registers, return address); ARG_LAST1 to
+ARG_LAST2       equ     56              ARG_LAST3 count back towards the first argument
+ARG_LAST3       equ     60              (see ARG_LAST)
+
+        psect   q9os_a,0,0,1,0,0
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_open
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_open_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_open_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_open:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_open_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_open_stk
+* Description:  Open a path.
+* Parameter:    name
+*               mode
+* Return:       D0 = path, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_open_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_OPEN
+        bcs     Q9osErr_open
+        andi.l  #$ffff,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_open:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_create
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_create_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_create_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_create:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_create_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_create_stk
+* Description:  Create a file.
+* Parameter:    name
+*               mode
+*               attr
+* Return:       D0 = path, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_create_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST2(sp),a0
+        move.l  ARG_LAST1(sp),d0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_CREATE
+        bcs     Q9osErr_create
+        andi.l  #$ffff,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_create:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_close
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_close_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_close_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_close:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_close_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_close_stk
+* Description:  Close a path.
+* Parameter:    path
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_close_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_CLOSE
+        bcs     Q9osErr_close
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_close:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_dup
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_dup_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_dup_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_dup:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_dup_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_dup_stk
+* Description:  Duplicate a path.
+* Parameter:    path
+* Return:       D0 = new path, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_dup_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_DUP
+        bcs     Q9osErr_dup
+        andi.l  #$ffff,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_dup:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_read
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_read_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_read_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_read:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_read_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_read_stk
+* Description:  Read.
+* Parameter:    path
+*               buf
+*               n
+* Return:       D0 = bytes, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_read_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST2(sp),d0
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_READ
+        bcs     Q9osErr_read
+        move.l  d1,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_read:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_readln
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_readln_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_readln_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_readln:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_readln_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_readln_stk
+* Description:  Read a line.
+* Parameter:    path
+*               buf
+*               n
+* Return:       D0 = bytes, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_readln_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST2(sp),d0
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_READLN
+        bcs     Q9osErr_readln
+        move.l  d1,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_readln:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_write
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_write_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_write_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_write:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_write_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_write_stk
+* Description:  Write.
+* Parameter:    path
+*               buf
+*               n
+* Return:       D0 = bytes, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_write_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST2(sp),d0
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_WRITE
+        bcs     Q9osErr_write
+        move.l  d1,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_write:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_writln
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_writln_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_writln_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_writln:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_writln_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_writln_stk
+* Description:  Write a line.
+* Parameter:    path
+*               buf
+*               n
+* Return:       D0 = bytes, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_writln_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST2(sp),d0
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_WRITLN
+        bcs     Q9osErr_writln
+        move.l  d1,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_writln:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_seek
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_seek_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_seek_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_seek:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_seek_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_seek_stk
+* Description:  Seek.
+* Parameter:    path
+*               pos
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_seek_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST1(sp),d0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_SEEK
+        bcs     Q9osErr_seek
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_seek:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_chgdir
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_chgdir_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_chgdir_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_chgdir:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_chgdir_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_chgdir_stk
+* Description:  Change directory.
+* Parameter:    name
+*               mode
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_chgdir_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_CHGDIR
+        bcs     Q9osErr_chgdir
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_chgdir:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_delete
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_delete_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_delete_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_delete:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_delete_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_delete_stk
+* Description:  Delete a file.
+* Parameter:    name
+*               mode
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_delete_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_DELETE
+        bcs     Q9osErr_delete
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_delete:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_makdir
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 3 argument(s) on the stack in the order q9_makdir_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_makdir_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_makdir:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        bsr     q9_makdir_stk
+        lea     12(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_makdir_stk
+* Description:  Make a directory.
+* Parameter:    name
+*               mode
+*               attr
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_makdir_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST2(sp),a0
+        move.l  ARG_LAST1(sp),d0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_MAKDIR
+        bcs     Q9osErr_makdir
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_makdir:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_getopt
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_getopt_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_getopt_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_getopt:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_getopt_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_getopt_stk
+* Description:  Path options (Q$GetStt SS_OPT).
+* Parameter:    path
+*               buf128
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_getopt_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST1(sp),d0
+        movea.l ARG_LAST(sp),a0
+        moveq   #Q9_SS_OPT,d1
+        trap    #0
+        dc.w    Q9_SVC_GETSTT
+        bcs     Q9osErr_getopt
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_getopt:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_fork
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 4 argument(s) on the stack in the order q9_fork_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_fork_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_fork:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        move.l  68(sp),-(sp)
+        move.l  76(sp),-(sp)
+        bsr     q9_fork_stk
+        lea     16(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_fork_stk
+* Description:  Fork.
+* Parameter:    name
+*               params
+*               size
+*               paths
+* Return:       D0 = pid, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_fork_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST3(sp),a0
+        movea.l ARG_LAST2(sp),a1
+        move.l  ARG_LAST1(sp),d2
+        move.l  ARG_LAST(sp),d3
+        moveq   #0,d0
+        moveq   #0,d1
+        moveq   #0,d4
+        trap    #0
+        dc.w    Q9_SVC_FORK
+        bcs     Q9osErr_fork
+        andi.l  #$ffff,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_fork:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_wait
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_wait_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_wait_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_wait:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_wait_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_wait_stk
+* Description:  Wait for a child.
+* Parameter:    int *status
+* Return:       D0 = pid, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_wait_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST(sp),a1
+        move.l  a1,-(sp)
+        trap    #0
+        dc.w    Q9_SVC_WAIT
+        movea.l (sp)+,a1
+        bcs     Q9osErr_wait
+        cmpa.w  #0,a1
+        beq     Q9osWaitNo
+        move.l  d1,(a1)
+Q9osWaitNo:
+        andi.l  #$ffff,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_wait:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_load
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_load_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_load_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_load:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_load_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_load_stk
+* Description:  Load a module file.
+* Parameter:    name
+*               mode
+* Return:       D0 = module, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_load_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_LOAD
+        bcs     Q9osErr_load
+        move.l  a2,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_load:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_link
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_link_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_link_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_link:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_link_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_link_stk
+* Description:  Link a module.
+* Parameter:    name
+*               type
+* Return:       D0 = module, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_link_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST1(sp),a0
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_LINK
+        bcs     Q9osErr_link
+        move.l  a2,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_link:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_unlink
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_unlink_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_unlink_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_unlink:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_unlink_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_unlink_stk
+* Description:  Unlink a module.
+* Parameter:    module
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_unlink_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        movea.l ARG_LAST(sp),a2
+        trap    #0
+        dc.w    Q9_SVC_UNLINK
+        bcs     Q9osErr_unlink
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_unlink:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_sleep
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_sleep_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_sleep_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_sleep:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_sleep_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_sleep_stk
+* Description:  Sleep.
+* Parameter:    ticks
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_sleep_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST(sp),d0
+        trap    #0
+        dc.w    Q9_SVC_SLEEP
+        bcs     Q9osErr_sleep
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_sleep:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_send
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_send_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_send_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_send:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_send_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_send_stk
+* Description:  Send a signal.
+* Parameter:    pid
+*               signal
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_send_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST1(sp),d0
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_SEND
+        bcs     Q9osErr_send
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_send:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_exit
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_exit_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_exit_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_exit:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_exit_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_exit_stk
+* Description:  Exit.
+* Parameter:    status
+* Return:       does not return; D0 = negative error number if the service fails
+*--------------------------------------------------------------------------------------------------
+q9_exit_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_EXIT
+        bcs     Q9osErr_exit
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_exit:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_setopt
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 2 argument(s) on the stack in the order q9_setopt_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_setopt_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_setopt:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        move.l  d1,-(sp)
+        bsr     q9_setopt_stk
+        lea     8(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_setopt_stk
+* Description:  Set path options (Q$SetStt SS_OPT).
+* Parameter:    path
+*               buf128
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_setopt_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST1(sp),d0
+        movea.l ARG_LAST(sp),a0
+        moveq   #Q9_SS_OPT,d1
+        trap    #0
+        dc.w    Q9_SVC_SETSTT
+        bcs     Q9osErr_setopt
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_setopt:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_suser
+* Description:  C entry in the register convention: saves every register except D0,
+*               puts the 1 argument(s) on the stack in the order q9_suser_stk
+*               expects (first argument at the highest address) and calls it.
+* Parameter:    D0, D1, stack from 4(sp)          arguments 1, 2, 3 ... of the prototype
+* Return:       D0 from q9_suser_stk; every other register unchanged
+*--------------------------------------------------------------------------------------------------
+q9_suser:
+        movem.l d1-d7/a0-a6,-(sp)
+        move.l  d0,-(sp)
+        bsr     q9_suser_stk
+        lea     4(sp),sp
+        movem.l (sp)+,d1-d7/a0-a6
+        rts
+
+
+*--------------------------------------------------------------------------------------------------
+* Function:     q9_suser_stk
+* Description:  Set the user ID (Q$SUser).
+* Parameter:    group << 16 | user
+* Return:       D0 = 0, or the negative error number
+*--------------------------------------------------------------------------------------------------
+q9_suser_stk:
+        movem.l d2-d7/a2-a6,-(sp)
+        move.l  ARG_LAST(sp),d1
+        trap    #0
+        dc.w    Q9_SVC_SUSER
+        bcs     Q9osErr_suser
+        moveq   #0,d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+Q9osErr_suser:
+        moveq   #0,d0
+        move.w  d1,d0
+        neg.l   d0
+        movem.l (sp)+,d2-d7/a2-a6
+        rts
+
+        endsect
+

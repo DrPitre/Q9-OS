@@ -83,4 +83,8 @@ python3 kernel/ports/x86_64/uefi/macpro_netboot.py serve build/macpro-net/q9ia32
 
 The DHCP variant was tested at `10.2.0.2` in QEMU. iPXE received a lease, received HTTP 401 on the first request, retried with the key, received HTTP 200 and ran Q9. It also ran the local recovery image with networking disabled.
 
+### Direct cable when DHCP fails
+
+Connect the Mac Pro directly to a spare Studio Ethernet adapter. Leave the Studio's normal wired LAN connection in place. The Studio's Thunderbolt Ethernet adapter is `en11` on this machine. Give it `172.31.79.1/24` and use `--direct-server 172.31.79.1` with the same `--key-file` when creating the bootstrap. The Mac Pro uses `172.31.79.2/24` without a gateway or DHCP. Bind the server to `172.31.79.1` and test with `--boot-host 172.31.79.1`. If the fetch fails, the bootstrap displays iPXE's interface status before starting local Q9.
+
 The reported MacPro1,1 Ethernet family is Intel 80003ES2LAN. Q9's current `driver/network/e1000/e1000.c` accepts `8086:100e` for QEMU and `8086:1502` for the Dell 82579. Use the actual PCI IDs to decide how much can be reused. Verify BARs, MAC/PHY initialization, DMA address limits and TX/RX descriptor behavior for the identified controller. Confirm simple frame round trips before enabling interrupts. The QEMU e1000 test exercises a different device. [MacPro1,1 Linux PCI probes](https://github.com/linuxhw/LsPCI/tree/master/Desktop/Apple/MacPro1/MacPro1%2C1)

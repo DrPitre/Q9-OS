@@ -20,14 +20,17 @@ BOOT_PATH = "/q9ia32.efi"
 PORT_DIR = Path(__file__).resolve().parents[1]
 
 
-def bootstrap(loader, recovery, output, disk_bytes, lan_server=None, key=None):
-    if lan_server is not None and key is None:
-        raise ValueError("LAN bootstrap requires a boot key")
-    server = lan_server or STUDIO
+def bootstrap(loader, recovery, output, disk_bytes, lan_server=None, key=None, direct_server=None):
+    if (lan_server is not None or direct_server is not None) and key is None:
+        raise ValueError("A custom boot server requires a boot key")
+    if direct_server is not None and not 1 <= direct_server.packed[-1] <= 253:
+        raise ValueError("The server and next address must both be usable on the direct /24 link")
+    server = lan_server or direct_server or STUDIO
     authority = f"q9:{key}@{server}" if key else str(server)
     if lan_server is None:
+        client = direct_server + 1 if direct_server is not None else MAC_PRO
         configure = f"""iflinkwait --timeout 5000 || goto offline
-set ${{ifname}}/ip {MAC_PRO} || goto offline
+set ${{ifname}}/ip {client} || goto offline
 set ${{ifname}}/netmask 255.255.255.0 || goto offline"""
     else:
         configure = "ifconf --configurator dhcp --timeout 10000 || goto offline"
@@ -37,6 +40,8 @@ echo Fetching Q9 from the Mac Studio at {server} (client ${{ip}})
 chain --timeout 10000 http://{authority}:{PORT}{BOOT_PATH} || goto offline
 exit
 :offline
+ifstat || echo iPXE could not list network interfaces
+prompt --timeout 8000 Press a key to boot the local Q9 image || echo Continuing after timeout
 echo Ethernet boot unavailable, starting the local Q9 image
 chain file:/EFI/BOOT/q9-local.efi || shell
 """
@@ -110,7 +115,9 @@ if __name__ == "__main__":
     media.add_argument("recovery", type=Path)
     media.add_argument("output", type=Path)
     media.add_argument("--disk-bytes", type=int)
-    media.add_argument("--lan-server", type=IPv4Address, help="use DHCP and this Studio address on the LAN")
+    server_type = media.add_mutually_exclusive_group()
+    server_type.add_argument("--lan-server", type=IPv4Address, help="use DHCP and this Studio address on the LAN")
+    server_type.add_argument("--direct-server", type=IPv4Address, help="use fixed addresses on a direct cable")
     media.add_argument("--key-file", type=Path)
     upload = commands.add_parser("publish", help="build and atomically publish the next Q9 loader")
     upload.add_argument("output", type=Path)
@@ -122,7 +129,7 @@ if __name__ == "__main__":
     key_file = getattr(args, "key_file", None)
     key = read_key(key_file) if key_file else None
     if args.command == "bootstrap":
-        bootstrap(args.ipxe, args.recovery, args.output, args.disk_bytes, args.lan_server, key)
+        bootstrap(args.ipxe, args.recovery, args.output, args.disk_bytes, args.lan_server, key, args.direct_server)
     elif args.command == "publish":
         publish(args.output.resolve())
     else:

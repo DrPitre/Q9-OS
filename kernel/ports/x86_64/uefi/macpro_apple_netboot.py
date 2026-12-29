@@ -1,6 +1,9 @@
 """Serve the Q9 IA32 EFI app to one Mac Pro on a direct Ethernet cable."""
 
 import argparse
+from contextlib import contextmanager
+import errno
+import fcntl
 from ipaddress import IPv4Address
 import os
 from pathlib import Path
@@ -17,6 +20,7 @@ CLIENTS = {
     bytes.fromhex("0017f20e03df"): "172.31.79.3",
 }
 IP_BOUND_IF = 25  # Darwin netinet/in.h
+BIOCSETIF = 0x8020426c  # Darwin net/bpf.h, 32-byte ifreq
 COOKIE = bytes.fromhex("63825363")
 BOOTFILE = b"q9ia32.efi"
 IMAGE_ID = struct.pack("!I", 0x01000001)
@@ -151,12 +155,44 @@ def tftp_transfer(stream, data, requested):
         exchange(struct.pack("!HH", 3, index) + data[offset:offset + blocksize], index)
 
 
-def bound_socket(address, port, interface, *, broadcast=False):
+def ethernet_reply(payload, destination, mac):
+    address, port = destination
+    udp = struct.pack("!HHHH", 67, port, 8 + len(payload), 0)
+    header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp) + len(payload),
+                         0, 0, 64, 17, 0, IPv4Address(SERVER).packed, IPv4Address(address).packed)
+    checksum = sum(struct.unpack("!10H", header))
+    while checksum >> 16:
+        checksum = (checksum & 0xffff) + (checksum >> 16)
+    header = header[:10] + struct.pack("!H", checksum ^ 0xffff) + header[12:]
+    peer = b"\xff" * 6 if address == "255.255.255.255" else mac
+    # Darwin BPF fills the source address using the attached interface.
+    return peer + b"\0" * 6 + b"\x08\0" + header + udp + payload
+
+
+@contextmanager
+def ethernet_writer():
+    # A socket scoped to en11 has no route to 255.255.255.255. Write the
+    # DHCP frame through BPF, as bootpd does, without adding a host route.
+    for index in range(256):
+        try:
+            fd = os.open(f"/dev/bpf{index}", os.O_WRONLY)
+            break
+        except OSError as error:
+            if error.errno != errno.EBUSY:
+                raise
+    else:
+        raise OSError("No available BPF device")
+    try:
+        fcntl.ioctl(fd, BIOCSETIF, struct.pack("16s16x", INTERFACE.encode()))
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def bound_socket(address, port, interface):
     stream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         stream.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF, interface)
-        if broadcast:
-            stream.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         stream.bind((address, port))
     except OSError:
         stream.close()
@@ -169,8 +205,8 @@ def serve(loader):
         raise SystemExit("This server requires Darwin interface-scoped sockets")
     interface = socket.if_nametoindex(INTERFACE)
     selected_clients = set()
-    with bound_socket("0.0.0.0", 67, interface, broadcast=True) as dhcp, \
-            bound_socket(SERVER, 69, interface) as tftp:
+    with bound_socket("0.0.0.0", 67, interface) as dhcp, \
+            bound_socket(SERVER, 69, interface) as tftp, ethernet_writer() as frames:
         if os.geteuid() == 0 and "SUDO_UID" in os.environ:
             os.setgroups([])
             os.setgid(int(os.environ["SUDO_GID"]))
@@ -188,7 +224,13 @@ def serve(loader):
                     if reply is None:
                         continue
                     data, dest, client, label, selected = reply
-                    stream.sendto(data, dest)
+                    try:
+                        frame = ethernet_reply(data, dest, payload[28:34])
+                        if os.write(frames, frame) != len(frame):
+                            raise OSError("Short Ethernet write")
+                    except OSError as error:
+                        print(f"{label} for {client} failed: {error}")
+                        continue
                     if selected:
                         selected_clients.add(client)
                     print(f"{label} for {payload[28:34].hex(':')} ({client})")

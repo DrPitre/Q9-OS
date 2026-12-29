@@ -145,8 +145,10 @@ def tftp_transfer(stream, data, requested):
                 continue
             if reply == struct.pack("!HH", 4, block):
                 return
-            if reply.startswith(b"\0\x05"):
-                raise OSError("TFTP client declined the transfer")
+            if len(reply) >= 4 and reply.startswith(b"\0\x05"):
+                code = struct.unpack_from("!H", reply, 2)[0]
+                message = reply[4:].split(b"\0", 1)[0].decode("ascii", errors="replace")
+                raise OSError(f"TFTP error {code} at block {block}: {message!r}")
         raise TimeoutError(f"No acknowledgement for TFTP block {block}")
 
     if negotiated:
@@ -200,7 +202,7 @@ def bound_socket(address, port, interface):
     return stream
 
 
-def serve(loader):
+def serve(loader, negotiate):
     if sys.platform != "darwin":
         raise SystemExit("This server requires Darwin interface-scoped sockets")
     interface = socket.if_nametoindex(INTERFACE)
@@ -238,13 +240,13 @@ def serve(loader):
                     requested = tftp_request(payload)
                     if requested is None:
                         continue
-                    print(f"TFTP read from {peer[0]} for {BOOTFILE.decode()}")
+                    print(f"TFTP read from {peer[0]} for {BOOTFILE.decode()}, options {requested!r}")
                     try:
                         with bound_socket(SERVER, 0, interface) as transfer:
                             transfer.settimeout(2)
                             transfer.connect(peer)
                             data = loader.read_bytes()
-                            tftp_transfer(transfer, data, requested)
+                            tftp_transfer(transfer, data, requested if negotiate else {})
                         print(f"Sent {len(data)} bytes to {peer[0]}")
                     except OSError as error:
                         print(f"TFTP transfer failed: {error}")
@@ -253,8 +255,9 @@ def serve(loader):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("loader", type=Path)
+    parser.add_argument("--tftp-options", action="store_true", help="negotiate block size and transfer size")
     args = parser.parse_args()
     try:
-        serve(args.loader.resolve(strict=True))
+        serve(args.loader.resolve(strict=True), args.tftp_options)
     except KeyboardInterrupt:
         pass

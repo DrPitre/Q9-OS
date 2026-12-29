@@ -16,20 +16,29 @@ ESP_START = 2048
 ESP_TYPE = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 
 
-def build_image(loader, output):
+def ia32_image(loader):
     binary = loader.read_bytes()
     pe = int.from_bytes(binary[60:64], "little")
     if binary[:2] != b"MZ" or binary[pe:pe+6] != b"PE\0\0\x4c\x01":
         raise ValueError("Expected an IA32 PE executable")
+    return binary
+
+
+def build_image(loader, output, files=None, disk_bytes=None):
+    files = {**(files or {}), "EFI/BOOT/BOOTIA32.EFI": ia32_image(loader)}
+    if disk_bytes is not None and disk_bytes % SECTOR:
+        raise ValueError("Disk size must be a multiple of 512 bytes")
 
     with tempfile.TemporaryDirectory(prefix="q9-macpro-esp-") as tmp:
-        volume = fat({"EFI/BOOT/BOOTIA32.EFI": binary}, Path(tmp))
+        volume = fat(files, Path(tmp))
         with volume.open("rb") as source:
             start, sectors = struct.unpack_from("<II", source.read(SECTOR), 454)
             esp_end = ESP_START + sectors - 1
-            last = esp_end + 33
+            last = esp_end + 33 if disk_bytes is None else disk_bytes // SECTOR - 1
+            if last < esp_end + 33:
+                raise ValueError("Disk is too small for the EFI partition and backup GPT")
             mbr = bytearray(SECTOR)
-            struct.pack_into("<B3xB3xII", mbr, 446, 0, 0xee, 1, last)
+            struct.pack_into("<B3xB3xII", mbr, 446, 0, 0xee, 1, min(last, 0xffffffff))
             mbr[447:450] = b"\x00\x02\x00"
             mbr[451:454] = b"\xff\xff\xff"
             mbr[510:] = b"\x55\xaa"
@@ -44,7 +53,7 @@ def build_image(loader, output):
                 for lba, other, entries in ((1, last, 2), (last, 1, last - 32)):
                     header = bytearray(92)
                     struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART", 0x10000,
-                                     len(header), 0, 0, lba, other, 34, esp_end, disk_guid,
+                                     len(header), 0, 0, lba, other, 34, last - 33, disk_guid,
                                      entries, 128, 128, zlib.crc32(table))
                     struct.pack_into("<I", header, 16, zlib.crc32(header))
                     disk.seek(lba * SECTOR)

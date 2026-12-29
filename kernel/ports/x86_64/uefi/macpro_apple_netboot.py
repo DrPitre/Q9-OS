@@ -131,7 +131,7 @@ def tftp_transfer(stream, data, requested):
     negotiated = []
     value = requested.get(b"blksize", b"")
     if value.isdigit() and 8 <= int(value) <= 65464:
-        blocksize = min(1468, int(value))
+        blocksize = min(8192, int(value))
         negotiated.extend((b"blksize", str(blocksize).encode()))
     if requested.get(b"tsize") == b"0":
         negotiated.extend((b"tsize", str(len(data)).encode()))
@@ -202,7 +202,7 @@ def bound_socket(address, port, interface):
     return stream
 
 
-def serve(loader, negotiate):
+def serve(loader):
     if sys.platform != "darwin":
         raise SystemExit("This server requires Darwin interface-scoped sockets")
     interface = socket.if_nametoindex(INTERFACE)
@@ -246,7 +246,7 @@ def serve(loader, negotiate):
                             transfer.settimeout(2)
                             transfer.connect(peer)
                             data = loader.read_bytes()
-                            tftp_transfer(transfer, data, requested if negotiate else {})
+                            tftp_transfer(transfer, data, requested)
                         print(f"Sent {len(data)} bytes to {peer[0]}")
                     except OSError as error:
                         print(f"TFTP transfer failed: {error}")
@@ -255,9 +255,8 @@ def serve(loader, negotiate):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("loader", type=Path)
-    parser.add_argument("--tftp-options", action="store_true", help="negotiate block size and transfer size")
     args = parser.parse_args()
     try:
-        serve(args.loader.resolve(strict=True), args.tftp_options)
+        serve(args.loader.resolve(strict=True))
     except KeyboardInterrupt:
         pass

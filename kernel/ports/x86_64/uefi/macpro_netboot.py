@@ -1,6 +1,8 @@
 """Publish Q9 over a dedicated Mac Studio to Mac Pro Ethernet link."""
 
 import argparse
+from base64 import b64encode
+from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 import os
@@ -18,13 +20,21 @@ BOOT_PATH = "/q9ia32.efi"
 PORT_DIR = Path(__file__).resolve().parents[1]
 
 
-def bootstrap(loader, recovery, output, disk_bytes):
-    script = f"""#!ipxe
-iflinkwait --timeout 5000 || goto offline
+def bootstrap(loader, recovery, output, disk_bytes, lan_server=None, key=None):
+    if lan_server is not None and key is None:
+        raise ValueError("LAN bootstrap requires a boot key")
+    server = lan_server or STUDIO
+    authority = f"q9:{key}@{server}" if key else str(server)
+    if lan_server is None:
+        configure = f"""iflinkwait --timeout 5000 || goto offline
 set ${{ifname}}/ip {MAC_PRO} || goto offline
-set ${{ifname}}/netmask 255.255.255.0 || goto offline
-echo Fetching Q9 from the Mac Studio
-chain --timeout 10000 http://{STUDIO}:{PORT}{BOOT_PATH} || goto offline
+set ${{ifname}}/netmask 255.255.255.0 || goto offline"""
+    else:
+        configure = "ifconf --configurator dhcp --timeout 10000 || goto offline"
+    script = f"""#!ipxe
+{configure}
+echo Fetching Q9 from the Mac Studio at {server} (client ${{ip}})
+chain --timeout 10000 http://{authority}:{PORT}{BOOT_PATH} || goto offline
 exit
 :offline
 echo Ethernet boot unavailable, starting the local Q9 image
@@ -47,13 +57,23 @@ def publish(output):
     print(f"Published {output}", flush=True)
 
 
-def boot_server(image, bind):
+def boot_server(image, bind, key=None):
     ia32_image(image)
+    if bind not in ("127.0.0.1", STUDIO) and key is None:
+        raise ValueError("Serving on a LAN address requires a boot key")
+    authorization = b"Basic " + b64encode(f"q9:{key}".encode()) if key else None
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path != BOOT_PATH:
                 self.send_error(404)
+                return
+            supplied = self.headers.get("Authorization", "").encode()
+            if authorization and not compare_digest(supplied, authorization):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Q9 boot"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             # Open the current build once. A concurrent publish replaces its
             # directory entry while this request retains the original file.
@@ -69,10 +89,17 @@ def boot_server(image, bind):
     return ThreadingHTTPServer((bind, PORT), Handler)
 
 
-def serve(image, bind):
-    with boot_server(image, bind) as server:
+def serve(image, bind, key=None):
+    with boot_server(image, bind, key) as server:
         print(f"Serving {image} at http://{bind}:{PORT}{BOOT_PATH}", flush=True)
         server.serve_forever()
+
+
+def read_key(path):
+    key = path.read_text().strip()
+    if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        raise ValueError("Expected a boot key containing 64 lowercase hex digits")
+    return key
 
 
 if __name__ == "__main__":
@@ -83,15 +110,20 @@ if __name__ == "__main__":
     media.add_argument("recovery", type=Path)
     media.add_argument("output", type=Path)
     media.add_argument("--disk-bytes", type=int)
+    media.add_argument("--lan-server", type=IPv4Address, help="use DHCP and this Studio address on the LAN")
+    media.add_argument("--key-file", type=Path)
     upload = commands.add_parser("publish", help="build and atomically publish the next Q9 loader")
     upload.add_argument("output", type=Path)
     server = commands.add_parser("serve", help="serve the latest published Q9 loader")
     server.add_argument("image", type=Path)
     server.add_argument("--bind", type=IPv4Address, default=IPv4Address(STUDIO))
+    server.add_argument("--key-file", type=Path)
     args = parser.parse_args()
+    key_file = getattr(args, "key_file", None)
+    key = read_key(key_file) if key_file else None
     if args.command == "bootstrap":
-        bootstrap(args.ipxe, args.recovery, args.output, args.disk_bytes)
+        bootstrap(args.ipxe, args.recovery, args.output, args.disk_bytes, args.lan_server, key)
     elif args.command == "publish":
         publish(args.output.resolve())
     else:
-        serve(args.image.resolve(), str(args.bind))
+        serve(args.image.resolve(), str(args.bind), key)

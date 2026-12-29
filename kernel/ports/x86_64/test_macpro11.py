@@ -1,6 +1,7 @@
 """Boot the Mac Pro GPT USB image through IA32 OVMF on an emulated Core 2."""
 
 import argparse
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 import shutil
 import socket
@@ -13,7 +14,7 @@ from test_disk import exchange
 from q9_qmp import qmp
 
 
-def test(image, firmware, work, netboot=None):
+def test(image, firmware, work, netboot=None, boot_host=None):
     variables = work / "vars.fd"
     shutil.copyfile(firmware / "edk2-i386-vars.fd", variables)
     monitor = work / "qmp"
@@ -26,7 +27,8 @@ def test(image, firmware, work, netboot=None):
             "-display", "none", "-serial", "stdio", "-no-reboot",
             "-qmp", f"unix:{monitor},server,nowait", "-monitor", "none"]
     if netboot is True:
-        args += ["-netdev", "user,id=net,net=192.168.79.0/24,host=192.168.79.1",
+        subnet = IPv4Network((boot_host, 24), strict=False)
+        args += ["-netdev", f"user,id=net,net={subnet},host={boot_host}",
                  "-device", "e1000,netdev=net,romfile="]
     else:
         args += ["-nic", "none"]
@@ -65,6 +67,8 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("firmware", type=Path)
     parser.add_argument("--served-loader", type=Path, help="test the iPXE image online and offline")
+    parser.add_argument("--boot-host", type=IPv4Address, default=IPv4Address("192.168.79.1"))
+    parser.add_argument("--key-file", type=Path)
     args = parser.parse_args()
     image, firmware = args.image.resolve(), args.firmware.resolve()
     with tempfile.TemporaryDirectory(prefix="q9-macpro-") as tmp:
@@ -72,15 +76,16 @@ if __name__ == "__main__":
             test(image, firmware, Path(tmp))
         else:
             sys.path.insert(0, str(Path(__file__).resolve().parent / "uefi"))
-            from macpro_netboot import boot_server
+            from macpro_netboot import boot_server, read_key
 
-            with boot_server(args.served_loader.resolve(), "127.0.0.1") as server:
+            key = read_key(args.key_file) if args.key_file else None
+            with boot_server(args.served_loader.resolve(), "127.0.0.1", key) as server:
                 worker = Thread(target=server.serve_forever)
                 worker.start()
                 try:
                     online = Path(tmp) / "online"
                     online.mkdir()
-                    test(image, firmware, online, netboot=True)
+                    test(image, firmware, online, netboot=True, boot_host=args.boot_host)
                 finally:
                     server.shutdown()
                     worker.join()

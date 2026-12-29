@@ -87,4 +87,15 @@ The DHCP variant was tested at `10.2.0.2` in QEMU. iPXE received a lease, receiv
 
 Connect the Mac Pro directly to a spare Studio Ethernet adapter. Leave the Studio's normal wired LAN connection in place. The Studio's Thunderbolt Ethernet adapter is `en11` on this machine. Give it `172.31.79.1/24` and use `--direct-server 172.31.79.1` with the same `--key-file` when creating the bootstrap. The Mac Pro uses `172.31.79.2/24` without a gateway or DHCP. Bind the server to `172.31.79.1` and test with `--boot-host 172.31.79.1`. If the fetch fails, the bootstrap displays iPXE's interface status before starting local Q9.
 
+### Apple firmware NetBoot on the direct cable
+
+The Q9 Apple NetBoot test uses firmware Ethernet before iPXE runs. It needs the same direct cable and Studio address `172.31.79.1` on `en11`. Its sockets are bound to that interface. DHCP and BSDP accept only this Mac Pro's two Ethernet addresses. TFTP serves only the published Q9 EFI application after the Mac selects the NetBoot image. Keep the direct cable isolated from the LAN.
+
+```sh
+sudo /usr/bin/python3 -I -u kernel/ports/x86_64/uefi/macpro_apple_netboot.py \
+  build/macpro-net/q9ia32.efi | tee build/macpro-net/apple-netboot.log
+```
+
+Start the Mac Pro into Startup Manager with Option and press N to look for a boot image. The Studio log shows DHCP, BSDP discovery and selection, and the TFTP transfer separately. Leave the USB stick in place as local recovery. Ctrl+C stops the Studio's temporary service. Synthetic tests verified the DHCP and BSDP replies and transferred the published Q9 app byte for byte over TFTP. Apple firmware behavior remains a physical test. [Apple NetBoot startup instructions](https://help.apple.com/advancedserveradmin/mac/4.0/en.lproj/apd5F974D2C-6150-4F4EA510E50C.html) · [BSDP packet format](https://studylib.net/doc/7603315/boot-server-discovery-protocol---open-source)
+
 The reported MacPro1,1 Ethernet family is Intel 80003ES2LAN. Q9's current `driver/network/e1000/e1000.c` accepts `8086:100e` for QEMU and `8086:1502` for the Dell 82579. Use the actual PCI IDs to decide how much can be reused. Verify BARs, MAC/PHY initialization, DMA address limits and TX/RX descriptor behavior for the identified controller. Confirm simple frame round trips before enabling interrupts. The QEMU e1000 test exercises a different device. [MacPro1,1 Linux PCI probes](https://github.com/linuxhw/LsPCI/tree/master/Desktop/Apple/MacPro1/MacPro1%2C1)

@@ -32,7 +32,8 @@ def commands(catalog, *, extra=()):
 
 def desktop(names, *, after=b''):
     fonts, scripts = window_package(ROOT/'driver/video/winman/fonts', names)
-    scripts['wdesktop'] = procedure(DESKTOP_ASSETS/'wdesktop')
+    for name in ('wdesktop', 'wdesksh'):
+        scripts[name] = procedure(DESKTOP_ASSETS/name)
     return {
         **{'SCRIPTS/'+name: data for name, data in scripts.items()},
         **{'SYS/FONTS/'+font.name: font for font in fonts},

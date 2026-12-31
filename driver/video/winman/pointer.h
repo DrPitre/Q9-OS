@@ -76,6 +76,17 @@ static struct q9a_canvas_mouse canvas_mouse(unsigned id)
         target_at_pointer() != id || drag != WM_COUNT)
         return m;
     struct rect b = canvas_pixels(w);
+    if (surfaces[id].mode == Q9A_CANVAS_VIEWPORT_MODE) {
+        unsigned x = mouse.x - b.x, y = mouse.y - b.y;
+        if (x < b.w && y < b.h) {
+            unsigned scale = canvas_scale();
+            m.inside = 1;
+            m.x = x / scale;
+            m.y = y / scale;
+            m.buttons = mouse.buttons;
+        }
+        return m;
+    }
     unsigned vw, vh;
     wm_fit_canvas(b.w, b.h, &vw, &vh);
     unsigned x = mouse.x - b.x - (b.w - vw) / 2;

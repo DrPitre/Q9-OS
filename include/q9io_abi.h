@@ -66,7 +66,13 @@ struct q9a_fd_info { uint32_t id; unsigned char fd[256]; };
 #define Q9A_SS_GPLIST 0x4750U
 #define Q9A_SS_MOUSE 0x4d53U
 #define Q9A_SS_CANVAS_MOUSE 0x4d43U
-#define Q9A_SS_CANVAS_SIZE 0x435aU /* uint32_t, width in low word and height in high word */
+/* uint32_t: width in the low word, height in the high word after clearing
+ * Q9A_CANVAS_FIXED. Zero means no canvas or a viewport that needs reopening. */
+#define Q9A_SS_CANVAS_SIZE 0x435aU
+#define Q9A_CANVAS_FIXED 0x40000000U
+/* ESC 71 04 opens a viewport canvas. Its ESC 77 rectangles and ESC 7B
+ * glyphs use big-endian 16-bit coordinates for both axes. */
+#define Q9A_CANVAS_VIEWPORT_MODE 4U
 #define Q9A_SS_CANVAS_TEXT 0x4d54U /* uint32_t, 1 when native canvas text is supported */
 struct q9a_canvas_mouse {
     uint32_t inside, x, y, buttons, sequence, press_x, press_y;

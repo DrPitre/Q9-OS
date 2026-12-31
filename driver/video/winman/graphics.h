@@ -6,6 +6,8 @@ struct rect { unsigned x, y, w, h; };
 struct surface {
     struct rect clip;
     unsigned mode, x0, y0, x1, y1;
+    unsigned width, height;
+    size_t allocation;
     unsigned remaining, pos, stride;
     uint16_t start, key; /* 256 selects an opaque upload. */
     uint32_t colors[256], palette[256];
@@ -18,11 +20,11 @@ static struct surface surfaces[WM_COUNT];
 
 static unsigned surface_width(const struct surface *s)
 {
-    return s->mode == 3 ? WM_WIDE_WIDTH : WM_WIDTH;
+    return s->width;
 }
 static unsigned surface_height(const struct surface *s)
 {
-    return s->mode == 3 ? WM_WIDE_HEIGHT : WM_HEIGHT;
+    return s->height;
 }
 
 /* Drawing coordinates are local to the active working area.
@@ -163,10 +165,10 @@ static void flood(struct surface *s, unsigned x, unsigned y, unsigned color,
                   const struct q9a_console_devices *devices)
 {
     static uint32_t standard_queue[WM_WIDTH * WM_HEIGHT];
-    if (s->mode != 3) {
+    if (s->mode < 3) {
         flood_pixels(s, x, y, color, standard_queue);
     } else {
-        size_t size = WM_WIDE_WIDTH * WM_WIDE_HEIGHT * sizeof(uint32_t);
+        size_t size = (size_t)surface_width(s) * surface_height(s) * sizeof(uint32_t);
         uint32_t *queue = devices->allocate(size);
         if (queue) {
             flood_pixels(s, x, y, color, queue);
@@ -182,7 +184,7 @@ static void fill_view(struct surface *s, unsigned color)
             s->back[(r.y+j)*surface_width(s)+r.x+i] = color;
     dirty_rect(s, r.x, r.y, r.w, r.h);
 }
-static unsigned gfx_length(unsigned code)
+static unsigned gfx_length(unsigned mode, unsigned code)
 {
     switch (code) {
     case 0x71:
@@ -194,14 +196,16 @@ static unsigned gfx_length(unsigned code)
         return 4;
     case 0x75:
     case 0x76:
-    case 0x77:
     case 0x7e:
         return 7;
     case 0x7d:
         return 9;
     case 0x78:
-    case 0x7b:
         return 5;
+    case 0x77:
+        return mode == Q9A_CANVAS_VIEWPORT_MODE ? 9 : 7;
+    case 0x7b:
+        return mode == Q9A_CANVAS_VIEWPORT_MODE ? 6 : 5;
     case 0x79:
         return 6;
     default:
@@ -249,7 +253,16 @@ static void draw(struct surface *s, unsigned code, const uint8_t *p,
                  const struct q9a_console_devices *devices)
 {
     unsigned x = 256 * p[0] + p[1], y = p[2], u = 256 * p[3] + p[4], v = p[5];
-    unsigned c = index_color(s, p[gfx_length(code) - 1]);
+    unsigned glyph = p[3];
+    if (s->mode == Q9A_CANVAS_VIEWPORT_MODE && (code == 0x77 || code == 0x7b)) {
+        y = 256u * p[2] + p[3];
+        glyph = p[4];
+        if (code == 0x77) {
+            u = 256u * p[4] + p[5];
+            v = 256u * p[6] + p[7];
+        }
+    }
+    unsigned c = index_color(s, p[gfx_length(s->mode, code) - 1]);
     switch (code) {
     case 0x72:
         if (p[0] != index_color(s, p[0]))
@@ -276,10 +289,18 @@ static void draw(struct surface *s, unsigned code, const uint8_t *p,
             segment(s, u, v, x, v, c);
             segment(s, x, v, x, y, c);
         } else {
-            unsigned left = x < u ? x : u, right = x < u ? u : x;
-            for (unsigned j = y < v ? y : v; j <= (y < v ? v : y); ++j)
-                for (unsigned i = left; i <= right; ++i)
-                    plot(s, i, j, c);
+            struct rect r = viewport(s);
+            unsigned left = x < u ? x : u, right = (x < u ? u : x) + 1;
+            unsigned top = y < v ? y : v, bottom = (y < v ? v : y) + 1;
+            if (right > r.w) right = r.w;
+            if (bottom > r.h) bottom = r.h;
+            if (left >= right || top >= bottom) break;
+            for (unsigned j = top; j < bottom; ++j) {
+                uint8_t *row = s->back + (j + r.y) * surface_width(s) + r.x;
+                for (unsigned i = left; i < right; ++i)
+                    row[i] = c;
+            }
+            dirty_rect(s, left + r.x, top + r.y, right - left, bottom - top);
         }
         break;
     case 0x78:
@@ -299,10 +320,10 @@ static void draw(struct surface *s, unsigned code, const uint8_t *p,
         }
         break;
     case 0x7b:
-        if (p[3] < 128)
+        if (glyph < 128)
             for (unsigned j = 0; j < 8; j++)
                 for (unsigned i = 0; i < 8; i++)
-                    if (wm_font[p[3]][j] & (1 << i))
+                    if (wm_font[glyph][j] & (1 << i))
                         plot(s, x + i, y + j, c);
         break;
     case 0x7c:

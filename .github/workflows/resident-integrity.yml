@@ -3,6 +3,8 @@ name: Resident module integrity
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    branches: [codex/validate-six-q9-prs]
 
 permissions:
   contents: read

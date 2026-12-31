@@ -1,0 +1,123 @@
+name: Six Q9 PRs
+on:
+  push:
+    branches: [codex/validate-six-q9-prs]
+permissions:
+  contents: read
+jobs:
+  check:
+    name: ${{ matrix.title }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - title: Q9-OS 138 scheduler
+            task: scheduler
+            repository: DrPitre/Q9-OS
+            revision: 4afa23a5c45d6fbec6f9698ad74339f195a73796
+            packages: clang lld llvm qemu-system-arm ipxe-qemu
+          - title: Q9-OS 139 IOMan
+            task: ioman
+            repository: DrPitre/Q9-OS
+            revision: 796ee61698efbf6ec2084cb57039b3e459144713
+            packages: clang lld llvm qemu-system-x86 qemu-system-arm ipxe-qemu
+          - title: Q9-OS 140 WinMan with indexed canvas 136
+            task: winman
+            repository: DrPitre/Q9-OS
+            revision: 9e30e33eed49819e8f6fa527b0a80a04beddd13f
+            packages: clang lld llvm gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm python3-pil
+          - title: Q9-OS 141 Pi Zero packaging
+            task: packaging
+            repository: DrPitre/Q9-OS
+            revision: d77d916853c70e4b6c0e84154c7fc48f7f8987c0
+            packages: gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+          - title: Q9-Tools 62 Wallpaper
+            task: wallpaper
+            repository: DrPitre/Q9-Tools
+            revision: 329aad23cb8ddfe410209e1572dde33233f3ddf1
+            packages: gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+          - title: Q9-Games 6 Pi Zero game manifest
+            task: games
+            repository: Q9-Forge/Q9-Games
+            revision: 996d4248e07a075edaca071a35b9f79c3e9e9bd5
+            packages: gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check out the exact PR head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.revision }}
+          path: pr-head
+          persist-credentials: false
+      - name: Check out the Wallpaper companion
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: DrPitre/Q9-Tools
+          ref: 329aad23cb8ddfe410209e1572dde33233f3ddf1
+          path: build/ci-deps/Q9-Tools
+          persist-credentials: false
+      - name: Install test tools
+        env:
+          TEST_PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -ra packages <<< "$TEST_PACKAGES"
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 install -y --no-install-recommends build-essential "${packages[@]}"
+      - name: Verify the PR
+        env:
+          PR_TASK: ${{ matrix.task }}
+          PR_HEAD: ${{ matrix.revision }}
+          Q9_TOOLS_ROOT: ${{ github.workspace }}/build/ci-deps/Q9-Tools
+        run: |
+          test "$(git -C pr-head rev-parse HEAD)" = "$PR_HEAD"
+          subject="$GITHUB_WORKSPACE/pr-head"
+          case "$PR_TASK" in
+            scheduler)
+              cd "$subject"
+              CC=clang sh kernel/tests/run_services.sh
+              sh kernel/ports/x86/tests/build_host_tests.sh
+              Q9A_HOST_CC=clang python3 kernel/ports/arm64/tests/process_queue_test.py
+              python3 kernel/ports/arm64/tests/signal_test.py
+              ;;
+            ioman)
+              cd "$subject"
+              clang -Wall -Wextra -Werror -fsanitize=address,undefined ioman/tests/test_paths.c -o "$RUNNER_TEMP/io-paths"
+              "$RUNNER_TEMP/io-paths"
+              Q9X_VARIANT=release Q9X_SYSGO_PARAMS=once sh tools/image/x86/mk_x86_image.sh "$RUNNER_TEMP/x86-attachment"
+              python3 kernel/ports/x86/tests/attachment_test.py "$RUNNER_TEMP/x86-attachment"
+              Q9A_BOARD=pi400 sh kernel/ports/arm64/build.sh "$RUNNER_TEMP/arm64-attachment"
+              Q9A_CC=clang python3 kernel/ports/arm64/tests/io/bindings_test.py "$RUNNER_TEMP/arm64-attachment"
+              ;;
+            winman)
+              Q9A_HOST_CC=clang python3 "$subject/driver/video/winman/tests/windows_test.py"
+              Q9A_HOST_CC=clang python3 driver/video/winman/tests/windows_test.py
+              Q9_ARM32_OUT="$RUNNER_TEMP/winman" sh kernel/ports/arm32/build.sh
+              python3 tools/ci/check-winman-integration.py "$RUNNER_TEMP/winman"
+              ;;
+            packaging)
+              cd "$subject"
+              python3 tools/image/tests/test_graphical_dist.py
+              python3 tools/image/tests/test_verify_distribution.py
+              python3 packaging/test_layout.py
+              Q9_ARM32_OUT="$RUNNER_TEMP/pizero" sh kernel/ports/arm32/build.sh
+              test -s "$RUNNER_TEMP/pizero/rootfs/DD/CMDS/wallpaper"
+              test -s "$RUNNER_TEMP/pizero/rootfs/distribution.json"
+              ;;
+            wallpaper)
+              python3 "$subject/ports/common/q9_commands.py" --write-docs
+              git -C "$subject" diff --exit-code -- ports/common/COMMANDS.md
+              mkdir -p "$RUNNER_TEMP/wallpaper"
+              PYTHONPATH="$GITHUB_WORKSPACE/tools" python3 kernel/ports/arm32/build_tools.py "$RUNNER_TEMP/wallpaper" "$subject" wallpaper
+              test -s "$RUNNER_TEMP/wallpaper/wallpaper.mod"
+              ;;
+            games)
+              python3 "$subject/tests/game_scripts.py"
+              Q9_ARM32_OUT="$RUNNER_TEMP/pizero" sh kernel/ports/arm32/build.sh
+              Q9_OS_ROOT="$GITHUB_WORKSPACE" python3 tools/ci/check-zero-game-manifest.py "$RUNNER_TEMP/pizero/rootfs/DD" "$subject"
+              ;;
+          esac

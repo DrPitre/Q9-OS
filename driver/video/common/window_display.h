@@ -428,9 +428,17 @@ static int raster_cells_span(const struct wm_raster *s)
     unsigned source_width = s->source_width ? s->source_width : WM_WIDTH;
     unsigned source_height = s->source_height ? s->source_height : WM_HEIGHT;
     unsigned bw = s->w * cell_width - s->trim_right, bh = s->h * cell_height - s->trim_bottom;
-    unsigned vw, vh;
-    wm_fit_canvas(bw, bh, &vw, &vh);
-    unsigned ox = (bw - vw) / 2, oy = (bh - vh) / 2;
+    unsigned vw, vh, ox = 0, oy = 0;
+    uint32_t margin = 0;
+    if (s->pixel_scale) {
+        vw = source_width * s->pixel_scale;
+        vh = source_height * s->pixel_scale;
+        margin = pixel_color(s->palette[0]);
+    } else {
+        wm_fit_canvas(bw, bh, &vw, &vh);
+        ox = (bw - vw) / 2;
+        oy = (bh - vh) / 2;
+    }
     unsigned first = s->left * cell_width, end = first + s->count * cell_width;
     unsigned top = s->row * cell_height, bottom = top + cell_height;
     if (end > bw) end = bw;
@@ -483,11 +491,11 @@ static int raster_cells_span(const struct wm_raster *s)
                                  offset_x + origin_x;
         if (y - oy >= vh || left >= right) {
             for (unsigned x = first; x < end; ++x)
-                dst[x] = 0;
+                dst[x] = margin;
             continue;
         }
         const uint8_t *src = s->pixels + ((y - oy) * source_height / vh) * source_width;
-        for (unsigned x = first; x < left; ++x) dst[x] = 0;
+        for (unsigned x = first; x < left; ++x) dst[x] = margin;
         unsigned sx = src0, phase = phase0;
         for (unsigned x = left; x < right; ++x) {
             dst[x] = pixel_color(s->palette[src[sx]]);
@@ -498,7 +506,7 @@ static int raster_cells_span(const struct wm_raster *s)
                 ++sx;
             }
         }
-        for (unsigned x = right; x < end; ++x) dst[x] = 0;
+        for (unsigned x = right; x < end; ++x) dst[x] = margin;
     }
     if (s->label_count) {
         framebuffer_read_barrier();

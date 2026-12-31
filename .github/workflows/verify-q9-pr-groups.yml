@@ -1,0 +1,72 @@
+name: Q9 PR groups
+on:
+  push:
+    branches: [codex/verify-q9-pr-groups]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: Pi Zero platform and serial
+            task: zero
+            revision: 59d1bb1d156749e814dd5daf78e40b498d00ddaf
+          - group: WinMan viewport
+            task: viewport
+            revision: d07275d9fbdefe2238f2102146c99ad3c078fbf7
+          - group: Desktop startup
+            task: distribution
+            revision: fb58fa194a6d6a9846fa490a032ba58083da2d05
+          - group: Audio samples
+            task: distribution
+            revision: 93159b81dbfe867eef7f64117c8fdc8e13ee6fbb
+          - group: GShell
+            task: gshell
+            revision: d07275d9fbdefe2238f2102146c99ad3c078fbf7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: DrPitre/Q9-OS
+          ref: ${{ matrix.revision }}
+          path: q9-os
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: DrPitre/Q9-Tools
+          ref: 13fcdb8e6d2c3b57869a4bfbf6180de0a00dbd4c
+          path: q9-tools
+          persist-credentials: false
+      - name: Install build tools and QEMU
+        if: matrix.task == 'zero'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang lld llvm gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm qemu-system-x86 mtools
+      - name: Verify the pinned PR revisions
+        env:
+          TASK: ${{ matrix.task }}
+          Q9_OS_ROOT: ${{ github.workspace }}/q9-os
+          Q9_TOOLS_ROOT: ${{ github.workspace }}/q9-tools
+        run: |
+          cd "$Q9_OS_ROOT"
+          case "$TASK" in
+            zero)
+              Q9_ARM32_OUT="$RUNNER_TEMP/zero" python3 kernel/ports/arm32/test.py
+              bash kernel/tests/run_resident_integrity.sh x86
+              ;;
+            viewport)
+              Q9A_HOST_CC=clang python3 driver/video/winman/tests/windows_test.py
+              ;;
+            distribution)
+              python3 tools/image/tests/test_verify_distribution.py
+              python3 tools/image/tests/test_graphical_dist.py
+              ;;
+            gshell)
+              CC=clang python3 "$Q9_TOOLS_ROOT/APPS/gshell/tests/browse_test.py"
+              python3 "$Q9_TOOLS_ROOT/ports/common/tests/test_catalog.py"
+              ;;
+          esac

@@ -89,6 +89,7 @@ fi
 python3 window_scripts.py "$video/winman/fonts" "$out/window_scripts.inc"
 . ./modules.sh
 build_module picprobe 0x0c01 picprobe.c
+build_module platform 0x0c01 -Iinclude -fno-builtin platform_entry.S ../../../driver/system/pi_zero/platform.c
 build_module vidpi 0x0e01 -DQ9A_DRIVER_MODULE driver_entry.S "$video/bcm/display.c" \
     "$video/bcm/framebuffer.c" ../../core/q9k_string.c
 build_module winman 0x0e01 driver_entry.S "$video/winman/winman.c" ../../core/q9k_string.c
@@ -132,7 +133,7 @@ build_system() {
         "-DQ9_BOOT_DIRECTORY=\"${Q9_DD_SUBDIR:+$Q9_DD_SUBDIR/}\""
     # Read-only LFN mode retains FatFs's unused directory output helper.
     "${prefix}gcc" "$@" -Wno-unused-function -c "$fat/vendor/ff.c" -o "$out/bootfat.o"
-    set -- "$@" "$out/bootfat.o" "$fat/vendor/ffunicode.c" "$fat/string.c" sd.c ../../../manager/network/paramblock/net.c
+    set -- "$@" "$out/bootfat.o" "$fat/vendor/ffunicode.c" "$fat/string.c" sd.c platform.c platform_call.S ../../../manager/network/paramblock/net.c
     for dir in ../../core ../../paramblock; do
         for unit in $(cat "$dir/sources.txt"); do
             set -- "$@" "$dir/$unit.c"

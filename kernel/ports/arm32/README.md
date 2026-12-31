@@ -2,7 +2,11 @@
 
 This port boots the Q9 parameter-block kernel on the original ARM1176 Pi Zero and Zero W.
 It builds the Q9 core and parameter-block kernel from their shared source
-lists. Run from the Q9-OS root with Arm GNU Toolchain installed.
+lists. The runtime interrupt controller, system timer, and reset code are in
+the boot-resident `platform` module, using the same callback contract as
+32-bit x86. `zero.c` still handles early memory setup, the boot UART, and
+the firmware calls needed to load the boot stream.
+Run from the Q9-OS root with Arm GNU Toolchain installed.
 The integration suite also uses QEMU and the mtools `mcopy` utility.
 The build fetches TinyUSB at the revision in `driver/usb/bcm/tinyusb.rev`
 once into `build/deps/tinyusb` (network needed the first time), as the

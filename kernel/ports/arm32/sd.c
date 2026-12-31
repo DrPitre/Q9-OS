@@ -46,7 +46,8 @@ void zero_sd_info(void)
 uint32_t Q9X_PlatformBindModules(void)
 {
     extern int zero_system_boot;
-    if (!zero_system_boot) return Q9_ERR_OK;
+    uint32_t error = zero_platform_bind();
+    if (error || !zero_system_boot) return error;
     if (start_sd() || q9_mount_sd(sd)) return Q9_ERR_BMID;
     (void)f_mount(NULL, "", 0);
     return Q9_ERR_OK;

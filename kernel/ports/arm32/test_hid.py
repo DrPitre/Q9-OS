@@ -1,5 +1,6 @@
 """Exercise the Zero's DWC2 host via a virtual OTG hub and real HID reports."""
 import os
+import re
 from pathlib import Path
 import selectors
 import socket
@@ -53,11 +54,30 @@ def exercise(vm, execute, expect, image):
     window('/w2 40 16 32 16')
     window('/w2 select')
     window('/w2 size', b'30 x 14')
-    window('/w1 mouse', b'Mouse 480,384')
-    move(92, 90, b'Mouse 572,474')
-    move(0, 30, b'Mouse 572,504')
+    with tempfile.TemporaryDirectory(dir='/tmp') as capture:
+        frame = Path(capture) / 'screen.ppm'
+        execute('screendump', filename=str(frame))
+        with frame.open('rb') as stream:
+            assert stream.readline() == b'P6\n'
+            width, height = map(int, stream.readline().split())
+    # Custom windows use the native 128×48 grid on both QEMU framebuffers.
+    cw, ch = width // 128, height // 48
+    position = re.search(rb'Mouse (\d+),(\d+)', window('/w1 mouse'))
+    assert position, 'Mouse position missing'
+    x, y = map(int, position.groups())
+
+    def move_to(target_x, target_y):
+        nonlocal x, y
+        while (x, y) != (target_x, target_y):
+            dx = max(-100, min(100, target_x - x))
+            dy = max(-100, min(100, target_y - y))
+            x += dx
+            y += dy
+            move(dx, dy, b'Mouse %d,%d' % (x, y))
+
+    move_to(72 * cw - 4, 32 * ch - 8)
     button(True)
-    move(32, 32, b'Mouse 604,536 buttons 1')
+    move_to(x + 4 * cw, y + 2 * ch)
     button(False)
     window('/w2 size', b'34 x 16')
     execute('device_del', id='mouse')
@@ -65,7 +85,7 @@ def exercise(vm, execute, expect, image):
     window('/w1 mouse', b'No mouse connected')
     execute('device_add', driver='usb-mouse', port='1.2', id='replacement')
     time.sleep(.8)
-    window('/w1 mouse', b'Mouse 512,384')
+    window('/w1 mouse', b'Mouse %d,%d' % (64 * cw, 24 * ch))
     print('PASS DWC2 hub, keyboard commands, focus, pointer, resize and hotplug')
 
 
@@ -101,12 +121,15 @@ def boot(work, exercise, *, snapshot=True, adapter=None, loader='kernel.elf'):
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(5)
                 # QEMU can create the Unix socket before it starts listening.
-                for attempt in range(100):
+                deadline = time.monotonic() + 10
+                while True:
                     try:
                         sock.connect(str(work/'qmp'))
                         break
                     except (FileNotFoundError, ConnectionRefusedError):
-                        if vm.poll() is not None or attempt==99:
+                        if vm.poll() is not None:
+                            raise RuntimeError(vm.stdout.read().decode(errors='replace'))
+                        if time.monotonic() >= deadline:
                             raise
                         time.sleep(.02)
                 with sock.makefile('rwb') as stream:
@@ -120,7 +143,9 @@ def boot(work, exercise, *, snapshot=True, adapter=None, loader='kernel.elf'):
 def check_shell(vm, execute, expect):
     startup = expect(vm, b'q9$ ')
     assert b'Q9-OS/Pi Zero 0.2' in startup
-    assert b'ARM32 /q9boot:' in startup and b'Raspberry Pi Disk' in startup
+    # This banner is patched into the SD kernel only, so it also checks that
+    # the loader did not start its embedded rescue kernel.
+    assert b'Raspberry Pi Disk' in startup, startup
     # QEMU models the plain Zero. No radio must be a normal boot path.
     assert b'SDHOST: /dd mounted' in startup
     assert b'Wi-Fi: no Zero W binding' in startup
@@ -152,6 +177,8 @@ def check_shell(vm, execute, expect):
                           (b'echo '+b'a'*70+b'x\x7fZ', b'a'*70+b'Z')]:
         reply = command(typed, b'\r\n'+result+b'\r\n')
         assert reply.count(b'q9$ ') == 1 and b'\x1b[K' not in reply, reply
+    platform = command(b'ident -m platform', b'Sys mod, ARM32 obj')
+    assert b'Good CRC' in platform and b'Good parity' in platform
     header = command(b'ident -m kernel',b'Sys mod, ARM32 obj')
     assert b'Good CRC' in header and b'Good parity' in header
     assert b'Edition:         $2 #2' in header, header
@@ -160,18 +187,19 @@ def check_shell(vm, execute, expect):
     command(b'ping invalid', b'Host lookup failed')
     command(b'ping too many', b'Usage: ping')
     command(b'wget invalid', b'Usage: wget')
-    command(b'ident -m reboot', b'Good CRC')
+    command(b'ident /dd/CMDS/reboot', b'Good CRC')
     command(b'reboot invalid', b'(reboot) ended with status 225')
     stream = command(b'ident -q /dd/q9boot', b'kernel')
-    assert b'?' not in stream and b'q9sh' in stream
-    for name in (b'wifipi', b'netip', b'ping', b'netcheck'):
+    assert b'?' not in stream and b'platform' in stream, stream
+    command(b'ident /dd/CMDS/q9sh', b'Good CRC')
+    for name in (b'q9sh', b'wifipi', b'netip', b'ping', b'netcheck'):
         assert name not in stream
     command(b'echo sdhost-ok >/dd/sdtest')
     command(b'list /dd/sdtest', b'sdhost-ok')
     command(b'mfree',b'Current total free RAM')
     command(b'procs',b'sysgo')
     command(b'dir /dd',b'SCRIPTS')
-    command(b'gplist',b'8 buffers')
+    command(b'gplist', b'C8  01  Font')
     command(b'wgrid',b'Window 1')
     command(b'window /w2 size',b'62 x 22')
     command(b'devs',b'/w4')

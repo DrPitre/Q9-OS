@@ -14,6 +14,7 @@ extern const unsigned char _binary_console_fnt_start[], _binary_console_fnt_end[
 static struct q9a_driver_instance display, manager;
 extern int zero_system_boot;
 static int running, binary_output, key = -1;
+static int monitor_output;
 static struct wm_status current;
 static unsigned escape;
 unsigned zero_video_focus(void)
@@ -45,7 +46,12 @@ static void release(void *area, size_t size)
 static int write_span(unsigned id, const void *bytes, unsigned length)
 {
     struct q9a_output_span span = {bytes, length};
-    return q9a_driver_call(&manager, Q9D_WRITE_SPAN, (uintptr_t)&span, id);
+    /* Monitor output already goes to serial in zero_mirror or wm_command_write.
+     * The SCF path below still uses WinMan's serial mirror for shell output. */
+    monitor_output = 1;
+    int result = q9a_driver_call(&manager, Q9D_WRITE_SPAN, (uintptr_t)&span, id);
+    monitor_output = 0;
+    return result;
 }
 static void flush(void)
 {
@@ -126,7 +132,7 @@ static int64_t mirror(void *data, uint64_t op, uintptr_t a, uintptr_t b)
     (void)data;
     (void)b;
     if (op != Q9D_WRITE) return -1;
-    zero_serial_put((uint8_t)a);
+    if (!monitor_output) zero_serial_put((uint8_t)a);
     return 0;
 }
 

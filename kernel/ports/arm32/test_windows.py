@@ -16,7 +16,7 @@ def check_windows(command):
 
     check(b'w80')
     before = free()
-    check(b'gplist', b'81920 used, 3 buffers')
+    buffers = check(b'gplist', b'C8  01  Font')
     check(b'wgrid')
     check(b'window /w2 size', b'62 x 22')
     check(b'echo left\x0eecho right', b'\r\nright\r\n')
@@ -41,7 +41,8 @@ def check_windows(command):
                          (b'w128', b'128x48 text'), (b'w80', b'80x24 text')]:
         check(script)
         check(b'status', b'WinMan /w1 ' + size)
-    check(b'gplist', b'81920 used, 3 buffers')
+    if check(b'gplist', b'C8  01  Font') != buffers:
+        raise RuntimeError('window test changed the resident graphics buffers')
     if free() != before:
         raise RuntimeError('window test leaked memory')
     print('PASS window scripts, input isolation, focus, resize, graphics and GP cleanup')

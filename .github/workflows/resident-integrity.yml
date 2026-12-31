@@ -3,6 +3,8 @@ name: Resident module integrity
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    branches: [codex/resident-crc-ci-validation]
 
 permissions:
   contents: read

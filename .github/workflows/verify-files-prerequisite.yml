@@ -1,0 +1,37 @@
+name: Files prerequisite
+on:
+  push:
+    branches: [codex/verify-files-prerequisite]
+permissions:
+  contents: read
+jobs:
+  files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: DrPitre/Q9-Tools
+          ref: 5a872595c567eb6bf0da1ccf65c19d81e639050c
+          fetch-depth: 0
+          path: q9-tools
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Q9-Forge/Q9-OS
+          ref: 31a7d493fb91f41fc5c6d2d0f94b839231ffecb9
+          path: q9-os
+          persist-credentials: false
+      - name: Check Files against upstream main
+        working-directory: q9-tools
+        env:
+          Q9_OS_ROOT: ${{ github.workspace }}/q9-os
+          CC: clang
+        run: |
+          git fetch https://github.com/Q9-Forge/Q9-Tools.git 8b36318c18b356a8cf839636b6fb0cd70fd4852b
+          tree=$(git merge-tree --write-tree FETCH_HEAD HEAD)
+          mkdir "$RUNNER_TEMP/tools-merge"
+          git archive "$tree" | tar -x -C "$RUNNER_TEMP/tools-merge"
+          cd "$RUNNER_TEMP/tools-merge"
+          python3 APPS/fbrowse/tests/browse_test.py
+          python3 ports/common/tests/test_catalog.py

@@ -123,7 +123,10 @@ static unsigned control_icon(unsigned control)
 static uint32_t pane_background(unsigned id)
 {
     const struct window *w = &windows[id];
-    return surfaces[id].mode ? 0 : w->background[0];
+    const struct surface *g = &surfaces[id];
+    if (g->mode == Q9A_CANVAS_VIEWPORT_MODE)
+        return g->palette[0];
+    return g->mode ? 0 : w->background[0];
 }
 static uint32_t frame_header(unsigned id) { return id == focus ? 0x28547c : 0x303d51; }
 static uint32_t frame_edge(unsigned id)
@@ -266,6 +269,23 @@ static struct rect canvas_pixels(const struct window *w)
     return (struct rect){b.x + pad * cw, b.y + pad * ch, b.w - 2 * pad * cw, b.h - 2 * pad * ch};
 }
 
+/* Scale follows the display. Resizing a window only changes its canvas extent. */
+static unsigned canvas_scale(void)
+{
+    unsigned scale = (cols * cw + 959) / 960;
+    return scale ? scale : 1;
+}
+
+static struct rect canvas_extent(const struct window *w)
+{
+    struct rect b = canvas_pixels(w);
+    unsigned scale = canvas_scale();
+    unsigned width = (b.w + scale - 1) / scale;
+    unsigned height = (b.h + scale - 1) / scale;
+    return (struct rect){0, 0, width < WM_WIDTH ? WM_WIDTH : width,
+                        height < WM_HEIGHT ? WM_HEIGHT : height};
+}
+
 static int pixel_composition(void)
 {
     if (layout == CUSTOM && cw && ch)
@@ -293,7 +313,8 @@ static void canvas_run(unsigned id, unsigned row, unsigned left, unsigned right,
     struct wm_raster run = {b.x + pad, b.y + pad, b.w - 2 * pad + !!r.w, b.h - 2 * pad + !!r.h,
                             left, row, right - left, g->front, g->palette,
                             0, 0, surface_width(g), surface_height(g), clip, r.w ? cw - r.w : 0, r.h ? ch - r.h : 0,
-                            g->labels, g->label_count, label_font, surface_width(g), surface_height(g)};
+                            g->labels, g->label_count, label_font, surface_width(g), surface_height(g),
+                            g->mode == Q9A_CANVAS_VIEWPORT_MODE ? canvas_scale() : 0};
     if (only == id) {
         run.x0 = g->x0;
         run.y0 = g->y0;
@@ -527,25 +548,44 @@ static void reset_area(struct window *w);
 static void leave_graphics(struct surface *g)
 {
     if (g->wide_pixels) {
-        devices.release(g->wide_pixels, 2 * WM_WIDE_WIDTH * WM_WIDE_HEIGHT);
+        devices.release(g->wide_pixels, g->allocation);
         g->wide_pixels = 0;
     }
     g->mode = g->remaining = 0;
 }
 static void graphics_mode(unsigned id, unsigned mode)
 {
-    if (mode > 3)
+    if (mode > Q9A_CANVAS_VIEWPORT_MODE)
         return;
     struct surface *g = &surfaces[id];
-    if (mode != 3)
-        leave_graphics(g);
-    else if (!g->wide_pixels) {
-        if (!devices.allocate || !devices.release)
-            return;
-        g->wide_pixels = devices.allocate(2 * WM_WIDE_WIDTH * WM_WIDE_HEIGHT);
-        if (!g->wide_pixels)
-            return;
+    unsigned width = WM_WIDTH, height = WM_HEIGHT;
+    uint32_t background = 0;
+    if (mode == 3) {
+        width = WM_WIDE_WIDTH;
+        height = WM_WIDE_HEIGHT;
+    } else if (mode == Q9A_CANVAS_VIEWPORT_MODE) {
+        struct rect extent = canvas_extent(&windows[id]);
+        width = extent.w;
+        height = extent.h;
+        background = g->mode == mode ? g->palette[0] : windows[id].palette[0];
     }
+    if (mode < 3) {
+        leave_graphics(g);
+    } else {
+        size_t bytes = 2 * (size_t)width * height;
+        if (!g->wide_pixels || g->allocation != bytes) {
+            if (!devices.allocate || !devices.release)
+                return;
+            uint8_t *pixels = devices.allocate(bytes);
+            if (!pixels)
+                return;
+            leave_graphics(g);
+            g->wide_pixels = pixels;
+            g->allocation = bytes;
+        }
+    }
+    g->width = width;
+    g->height = height;
     if (windows[id].area.w) {
         reset_area(&windows[id]);
         windows[id].row = windows[id].col = 0;
@@ -563,6 +603,8 @@ static void graphics_mode(unsigned id, unsigned mode)
             g->colors[i] =
                 i < 16 ? windows[id].palette[i]
                        : (((i >> 5) * 255 / 7) << 16) | ((((i >> 2) & 7) * 255 / 7) << 8) | ((i & 3) * 85);
+        if (mode == Q9A_CANVAS_VIEWPORT_MODE)
+            g->colors[0] = background;
         for (unsigned i = 0; i < pixels; ++i)
             g->back[i] = 0;
         dirty_all(g);
@@ -1206,14 +1248,14 @@ static void escape(unsigned id, unsigned prefix, unsigned code)
     if (shown(id))
         damage(w->box.x, w->box.y, w->box.w, w->box.h);
 }
-static unsigned parameters(unsigned prefix, unsigned code)
+static unsigned parameters(unsigned prefix, unsigned code, unsigned mode)
 {
     if (prefix == 5)
         return code >= 0x22 && code <= 0x24;
     if (prefix != 0x1b)
         return 0;
     if (code >= 0x71)
-        return gfx_length(code);
+        return gfx_length(mode, code);
     /* CoWin L0027. DWSet drops its final byte on the current screen. */
     static const uint8_t lengths[] = {
         8,0,7,0,0,4,0,0, 0,4,2,9,10,6,2,1,
@@ -1274,7 +1316,7 @@ static void write_byte(unsigned id, unsigned char c, struct text_damage *d)
     if (w->prefix) {
         if (!w->need) {
             w->command = c;
-            w->need = parameters(w->prefix, c);
+            w->need = parameters(w->prefix, c, surfaces[id].mode);
             if (w->need)
                 return;
         } else {
@@ -1579,8 +1621,16 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
     if (b >= WM_COUNT)
         return -1;
     struct window *w = &windows[b];
-    if (op == Q9D_CANVAS_SIZE)
-        return surfaces[b].mode ? surface_width(&surfaces[b]) | (surface_height(&surfaces[b]) << 16) : 0;
+    if (op == Q9D_CANVAS_SIZE) {
+        const struct surface *g = &surfaces[b];
+        if (g->mode == Q9A_CANVAS_VIEWPORT_MODE) {
+            struct rect extent = canvas_extent(w);
+            if (extent.w != g->width || extent.h != g->height)
+                return 0; /* The application must open a fresh canvas. */
+            return Q9A_CANVAS_FIXED | extent.w | (extent.h << 16);
+        }
+        return g->mode ? surface_width(g) | (surface_height(g) << 16) : 0;
+    }
     if (op == Q9D_CANVAS_MOUSE) {
         if (!a) return -225;
         *(struct q9a_canvas_mouse *)a = canvas_mouse(b);

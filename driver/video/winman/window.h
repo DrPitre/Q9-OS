@@ -37,6 +37,7 @@ struct wm_raster {
     unsigned label_count;
     struct wm_font_view label_font;
     unsigned source_width, source_height;
+    unsigned pixel_scale; /* zero fits the legacy 4:3 viewport */
 };
 struct wm_cell {
     uint8_t glyph, attr, style;

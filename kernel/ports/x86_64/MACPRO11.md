@@ -41,6 +41,57 @@ QEMU with IA32 OVMF and the `Conroe` CPU model discovered the image over emulate
 
 ## Ethernet after physical first light
 
-For the first network loop, try a small IA32 iPXE or GRUB loader on local media. Verify link and device discovery on each actual Ethernet port and serve the tested IA32 Q9 application from the Studio over the direct cable. Publishing a freshly built EFI app initially carries the new kernel and its matching modules together. Test firmware packet support first, then an iPXE native driver or a temporary Linux-based loader if firmware networking is unavailable. Keep the locally bootable image available during this work. A successful run is a rebuild on the Studio, a reboot of the Mac Pro and execution of the new kernel without swapping sticks. [iPXE chainloading](https://ipxe.org/howto/chainloading)
+The one-time USB bootstrap uses IA32 `ipxe-legacy.efi` from the iPXE v2.0.0 `ipxeboot.tar.gz` release. If the network boot fails, it launches the Q9 copy on the stick. On a direct cable, the bootstrap uses `192.168.79.2` to reach the Studio at `192.168.79.1:8079`. On a trusted LAN, use the DHCP variant so the Mac Pro has an address assigned by the router. Keep the Studio's wired address stable across lease renewals. [iPXE release](https://github.com/ipxe/ipxe/releases/tag/v2.0.0) · [iPXE chainloading](https://ipxe.org/cmd/chain)
+
+On the Studio, add `192.168.79.1/24` as an alias on the wired interface connected to the Mac Pro. For the Studio's built-in Ethernet port on this switch, that interface is `en0`. The alias does not replace its existing address. Reapply the alias and restart the server if the Studio restarts.
+
+```sh
+sudo ifconfig en0 inet 192.168.79.1 netmask 255.255.255.0 alias
+python3 kernel/ports/x86_64/uefi/macpro_netboot.py publish build/macpro-net/q9ia32.efi
+python3 kernel/ports/x86_64/uefi/macpro_netboot.py serve build/macpro-net/q9ia32.efi
+```
+
+To build the USB media, extract `ipxeboot/i386/ipxe-legacy.efi` from the release and pass the existing standalone Q9 EFI application as recovery. Set `--disk-bytes` to the exact size reported by `diskutil info` so the backup GPT lands at the end of that stick. Flash only the identified disposable USB. Leave it connected to the Mac Pro and select it in Startup Manager. Confirm an HTTP 200 for `/q9ia32.efi` in the Studio's log and the Q9 banner on the Mac Pro. On future iterations, run `publish` again and restart the Mac Pro. A failed build leaves the previous image available. The Mac Pro's internal disk is outside this boot path.
+
+```sh
+python3 kernel/ports/x86_64/uefi/macpro_netboot.py bootstrap \
+  /path/to/ipxeboot/i386/ipxe-legacy.efi build/macpro11/q9ia32.efi \
+  build/macpro-net/q9-netboot.img --disk-bytes 1006632960
+python3 kernel/ports/x86_64/test_macpro11.py build/macpro-net/q9-netboot.img \
+  /opt/homebrew/share/qemu --served-loader build/macpro-net/q9ia32.efi
+```
+
+The IA32 OVMF test reaches the Q9 shell through both HTTP over an emulated Intel NIC and the offline Q9 copy. Physical iPXE startup and network transfer still need verification. iPXE runs before Q9 starts. Restart control from the Studio after Q9 takes over requires a native Q9 network path or a separate hardware restart control.
+
+### Shared switch with existing DHCP
+
+The LAN variant uses the Studio's ordinary wired address and a boot key stored on the USB and the Studio. The server requires the key before sending the EFI image. This setup uses HTTP on the local wired LAN. Keep the key file private and the boot endpoint on that trusted LAN.
+
+```sh
+(umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > build/macpro-net/lan-boot-key)
+python3 kernel/ports/x86_64/uefi/macpro_netboot.py bootstrap \
+  /path/to/ipxeboot/i386/ipxe-legacy.efi build/macpro11/q9ia32.efi \
+  build/macpro-net/q9-lan-netboot.img --disk-bytes 1006632960 \
+  --lan-server 10.2.0.2 --key-file build/macpro-net/lan-boot-key
+python3 kernel/ports/x86_64/uefi/macpro_netboot.py serve build/macpro-net/q9ia32.efi \
+  --bind 10.2.0.2 --key-file build/macpro-net/lan-boot-key
+```
+
+The DHCP variant was tested at `10.2.0.2` in QEMU. iPXE received a lease, received HTTP 401 on the first request, retried with the key, received HTTP 200 and ran Q9. It also ran the local recovery image with networking disabled.
+
+### Direct cable when DHCP fails
+
+Connect the Mac Pro directly to a spare Studio Ethernet adapter. Leave the Studio's normal wired LAN connection in place. The Studio's Thunderbolt Ethernet adapter is `en11` on this machine. Give it `172.31.79.1/24` and use `--direct-server 172.31.79.1` with the same `--key-file` when creating the bootstrap. The Mac Pro uses `172.31.79.2/24` without a gateway or DHCP. Bind the server to `172.31.79.1` and test with `--boot-host 172.31.79.1`. If the fetch fails, the bootstrap displays iPXE's interface status before starting local Q9.
+
+### Apple firmware NetBoot on the direct cable
+
+The Q9 Apple NetBoot test uses firmware Ethernet before iPXE runs. It needs the same direct cable and Studio address `172.31.79.1` on `en11`. Its sockets are bound to that interface. DHCP and BSDP accept only this Mac Pro's two Ethernet addresses. TFTP serves only the published Q9 EFI application after the Mac selects the NetBoot image. Keep the direct cable isolated from the LAN.
+
+```sh
+sudo /usr/bin/python3 -I -u kernel/ports/x86_64/uefi/macpro_apple_netboot.py \
+  build/macpro-net/q9ia32.efi --client "$MAC_PRO_ETHERNET"=172.31.79.2 | tee build/macpro-net/apple-netboot.log
+```
+
+Start the Mac Pro into Startup Manager with Option and press N to look for a boot image. The Studio log shows DHCP, BSDP discovery and selection, and the TFTP transfer separately. Leave the USB stick in place as local recovery. Ctrl+C stops the Studio's temporary service. The physical Mac Pro requested an 8192-byte TFTP block size for its boot read. The server honored that size, transferred the complete 698,880-byte EFI application and the Mac Pro displayed Q9. The server reads the current published EFI application on each request, so a successful `publish` takes effect at the next NetBoot. [Apple NetBoot startup instructions](https://help.apple.com/advancedserveradmin/mac/4.0/en.lproj/apd5F974D2C-6150-4F4EA510E50C.html) · [BSDP packet format](https://studylib.net/doc/7603315/boot-server-discovery-protocol---open-source)
 
 The reported MacPro1,1 Ethernet family is Intel 80003ES2LAN. Q9's current `driver/network/e1000/e1000.c` accepts `8086:100e` for QEMU and `8086:1502` for the Dell 82579. Use the actual PCI IDs to decide how much can be reused. Verify BARs, MAC/PHY initialization, DMA address limits and TX/RX descriptor behavior for the identified controller. Confirm simple frame round trips before enabling interrupts. The QEMU e1000 test exercises a different device. [MacPro1,1 Linux PCI probes](https://github.com/linuxhw/LsPCI/tree/master/Desktop/Apple/MacPro1/MacPro1%2C1)

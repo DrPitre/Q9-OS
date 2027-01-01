@@ -25,5 +25,5 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential clang lld llvm
       - name: Build and test
         run: |
-          export Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools"
+          export Q9A_HOST_CC=clang Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools"
           python3 driver/video/winman/tests/windows_test.py

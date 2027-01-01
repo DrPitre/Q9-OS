@@ -19,6 +19,7 @@ enum q9a_driver_operation {
     /* Keyboard layout: SET a=struct q9_keymap (0 restores US), b=size;
      * GET a=name buffer, b=Q9_KEYMAP_NAME. */
     Q9D_KEYMAP_SET, Q9D_KEYMAP_GET,
+    Q9D_BLOCK_MEDIA = Q9D_BLOCK_REPORT + 5,
     Q9D_BT_USB_TRANSPORT = 0x100
 };
 struct q9a_session {
@@ -32,6 +33,7 @@ struct q9a_window_defaults {
 };
 struct q9a_output_span { const unsigned char *bytes; unsigned int count; };
 struct q9a_block_read { uint64_t sector; void *buffer; };
+struct q9a_removable_read { struct q9a_block_read read; uint32_t generation; };
 struct q9a_block_info { uint64_t sectors; uint32_t sector_size,read_only; };
 struct q9a_usb_status {
     uint32_t initialized,mounted,connected,resets,enumerations,descriptors;

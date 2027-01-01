@@ -7,6 +7,7 @@
 #include "q9filejob.h"
 /* Block driver already supplies an isolated, partition-relative device. */
 #define Q9_BLOCK_MANAGER_VOLUME UINT32_MAX
+#define Q9_BLOCK_MANAGER_REMOVABLE (UINT32_MAX-2U)
 #define Q9_BLOCK_MANAGER_ABI 1U
 struct q9_block_manager_config {
     uint32_t abi,partition,mode;

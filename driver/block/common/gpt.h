@@ -36,7 +36,8 @@ static int gpt_header(uint8_t *p, uint64_t self, uint64_t other, uint64_t table)
     for (unsigned i=16;i<20;i++) p[i]=0;
     return ~gpt_crc(~0U,p,92)!=crc;
 }
-static inline int q9_find_slice(q9_sector_reader read, void *ctx, uint64_t sectors,
+static inline int q9_find_gpt_slice(q9_sector_reader read, void *ctx, uint64_t sectors,
+                         uint64_t type_low, uint64_t type_high, int q9,
                          struct q9_slice *out)
 {
     uint8_t a[512], b[512];
@@ -62,10 +63,9 @@ static inline int q9_find_slice(q9_sector_reader read, void *ctx, uint64_t secto
             if (!gpt64(p) && !gpt64(p+8)) continue;
             uint64_t start=gpt64(p+32), end=gpt64(p+40);
             if (start<lo || end>hi || start>end) return -1;
-            if (gpt64(p)!=UINT64_C(0x59ef9cb2a70b04be) ||
-                gpt64(p+8)!=UINT64_C(0x6361dc5b481bf680)) continue;
-            if (selected!=128 || gpt64(p+48) || gpt32(p+56)!=0x00390051 ||
-                p[60] || p[61] || (!gpt64(p+16) && !gpt64(p+24))) return -1;
+            if (gpt64(p)!=type_low || gpt64(p+8)!=type_high) continue;
+            if (selected!=128 || gpt64(p+48) || (!gpt64(p+16) && !gpt64(p+24)) ||
+                (q9 && (gpt32(p+56)!=0x00390051 || p[60] || p[61]))) return -1;
             selected=s*4+i;
             found.start=start;
             found.count=end-start+1;
@@ -90,5 +90,17 @@ static inline int q9_find_slice(q9_sector_reader read, void *ctx, uint64_t secto
     if (~crc!=expected) return -1;
     *out=found;
     return 0;
+}
+static inline int q9_find_slice(q9_sector_reader read, void *ctx, uint64_t sectors,
+                                struct q9_slice *out)
+{
+    return q9_find_gpt_slice(read,ctx,sectors,UINT64_C(0x59ef9cb2a70b04be),
+                            UINT64_C(0x6361dc5b481bf680),1,out);
+}
+static inline int q9_find_esp(q9_sector_reader read, void *ctx, uint64_t sectors,
+                              struct q9_slice *out)
+{
+    return q9_find_gpt_slice(read,ctx,sectors,UINT64_C(0x11d2f81fc12a7328),
+                            UINT64_C(0x3bc93ec9a0004bba),0,out);
 }
 #endif

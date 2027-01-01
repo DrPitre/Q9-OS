@@ -108,6 +108,7 @@ static int start_bus(const struct q9_usb_controller *controller)
     const struct q9_bt_usb_hci_sink sink = binding;
     if (q9_bt_usb_register(&bluetooth, &bus, &sink)) return -1;
     bus.input.window_keys = 1;
+    bus.allow_storage = 1;
     return 0;
 }
 
@@ -219,6 +220,11 @@ int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
         return now;
     }
     case Q9D_READ: return q9_usb_getchar(&bus);
+    case Q9D_BLOCK_INFO:
+    case Q9D_BLOCK_READ:
+    case Q9D_BLOCK_WRITE:
+    case Q9D_BLOCK_SYNC:
+    case Q9D_BLOCK_MEDIA: return q9_usb_storage(&bus, op, a, b);
     case Q9D_MOUSE: return q9_usb_mouse_event(&bus);
     case Q9D_KEYMAP_SET: return q9_usb_keymap_set(&bus, (const struct q9_keymap *)a, (size_t)b);
     case Q9D_KEYMAP_GET: return q9_usb_keymap_name(&bus, (char *)a, (size_t)b);

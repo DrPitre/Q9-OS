@@ -33,16 +33,40 @@ static void remove_device(struct q9_usb_bus *s,unsigned int index)
 static int configure(struct q9_usb_bus *s,struct q9_usb_device *d,const uint8_t *c,unsigned int length,int hub)
 {
  struct q9_usb_mouse mouse={0};
+ struct bulk_pair {
+  uint16_t packet[2];
+  uint8_t address[2],burst[2],invalid;
+ } pair={0},storage={0};
+ int mass_storage=0;
  unsigned int eligible=0,interface=0;
  for(unsigned int offset=0;offset<length;) {
   if(length-offset<2 || c[offset]<2 || c[offset]>length-offset) return -1;
   unsigned int n=c[offset],type=c[offset+1];const uint8_t *v=c+offset;
   if(type==4) {
    if(n<9) return -1;
+   if(!storage.address[0] && !pair.invalid && pair.address[0] && pair.address[1]) storage=pair;
+   zero(&pair,sizeof(pair));
+   mass_storage=s->allow_storage && !v[3] && v[5]==8 && v[6]==6 && v[7]==0x50;
    eligible=!v[3] && v[5]==3 && v[6]==1 && (v[7]==1 || v[7]==2) ? v[7] : 0;interface=v[2];
    if(!v[3] && v[5]==9) hub=1;
   } else if(type==5) {
    if(n<7) return -1;
+   if(mass_storage && (v[3]&3)==2) {
+    unsigned int in=(v[2]&0x80)!=0;
+    uint16_t packet=le16(v+4);
+    unsigned int burst=0;
+    int valid=!(v[2]&0x70) && (v[2]&15) && !pair.address[in];
+    if(d->speed==Q9_USB_FULL) valid=valid && (packet==8 || packet==16 || packet==32 || packet==64);
+    else if(d->speed==Q9_USB_HIGH) valid=valid && packet==512;
+    else if(d->speed==Q9_USB_SUPER) {
+     const uint8_t *comp=v+n;
+     valid=valid && packet==1024 && length-offset-n>=6 &&
+           comp[0]==6 && comp[1]==48 && comp[2]<=15 && !comp[3];
+     if(valid) burst=comp[2];
+    } else valid=0;
+    if(!valid) pair.invalid=1;
+    else { pair.address[in]=v[2];pair.packet[in]=packet;pair.burst[in]=(uint8_t)burst; }
+   }
    if(eligible && (v[2]&0x80) && (v[3]&3)==3) {
     uint16_t packet=le16(v+4);
     if((v[2]&0x70) || !(v[2]&15) || packet>1024 || !v[6]) return -1;
@@ -63,8 +87,18 @@ static int configure(struct q9_usb_bus *s,struct q9_usb_device *d,const uint8_t 
   }
   offset+=n;
  }
- if(!hub && !d->keyboards && !mouse.endpoint && !d->claimed) return 0;
+ if(!storage.address[0] && !pair.invalid && pair.address[0] && pair.address[1]) storage=pair;
+ if(storage.address[0] && s->hc.bulk_endpoint &&
+    !s->hc.bulk_endpoint(s->hc.ctx,d->handle,storage.address[0],storage.packet[0]) &&
+    !s->hc.bulk_endpoint(s->hc.ctx,d->handle,storage.address[1],storage.packet[1])) {
+  d->storage.input=storage.address[1];d->storage.output=storage.address[0];
+ }
+ if(!hub && !d->keyboards && !mouse.endpoint && !d->claimed && !d->storage.input) return 0;
  if(request(s,d->handle,0,9,c[5],0,0,0,0)<0) return -1;
+ if(d->storage.input) {
+  if(++s->media_generation==0 || s->media_generation>INT32_MAX) s->media_generation=1;
+  d->storage.generation=s->media_generation;
+ }
  for(unsigned int i=0;i<d->keyboards;i++) {
   struct q9_usb_keyboard *k=&d->keyboard[i];
   if(request(s,d->handle,0x21,11,0,k->interface,0,0,0)<0) return -1; /* boot protocol */

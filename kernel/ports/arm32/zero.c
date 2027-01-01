@@ -1,6 +1,5 @@
 #include "../../core/boot_output.h"
 #include "memory.h"
-#include "../../../driver/system/bcm/watchdog.h"
 /* BCM2835, original Raspberry Pi Zero. All addresses are ARM physical. */
 #include "q9_port.h"
 #include "q9k_fmt.h"
@@ -18,7 +17,6 @@ extern void zero_mirror(unsigned char);
 #define UART(off) REG(0x201000 + (off))
 #define TIMER(off) REG(0x3000 + (off))
 #define IRQ(off) REG(0xb200 + (off))
-static uint32_t period;
 
 /* Single-core ARM1176 identity map. The kernel and its arena use write-back
  * memory. Staging, firmware requests and GPU scanout bypass the CPU caches.
@@ -230,14 +228,6 @@ void Q9X_Shutdown(int failed)
         zero_act((TIMER(4) >> 19) & 1U);
     }
 }
-uint32_t Q9X_PlatformReset(void)
-{
-    Q9X_IrqDisable();
-    q9_bcm_watchdog(0x20000000U, 32);
-    q9_bcm_barrier();
-    for (;;) {
-    }
-}
 /* USB and timer share the ARM IRQ vector. A USB-only interrupt must
  * not advance the scheduler or move the next timer deadline. */
 static volatile unsigned usb_irqs;
@@ -273,25 +263,4 @@ void zero_usb_report(void)
     if (zero_usb_poll_only) Q9X_KPrintf("USB polling fallback %08x\n",storm_status);
     if (Q9_BOOT_DEBUG) Q9X_KPrintf("USB host port %08x interrupts %u\n",
                 *(volatile uint32_t *)(USB_OTG_GLOBAL_BASE + 0x440), usb_irqs);
-}
-void Q9X_PicInit(void)
-{
-    IRQ(0x1c) = IRQ(0x20) = IRQ(0x24) = 0xffffffff;
-}
-void Q9X_PitInit(uint32_t hz)
-{
-    period = 1000000U / hz;
-    TIMER(0) = 2;
-    TIMER(0x10) = TIMER(4) + period;
-}
-void Q9X_PicUnmask(uint8_t irq)
-{
-    if (irq) Q9X_Panic("unknown interrupt", 0);
-    IRQ(0x10) = 2;
-}
-void Q9X_PicEoi(uint8_t irq)
-{
-    (void)irq;
-    TIMER(0) = 2;
-    TIMER(0x10) = TIMER(4) + period;
 }

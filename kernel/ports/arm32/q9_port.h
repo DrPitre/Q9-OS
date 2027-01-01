@@ -48,6 +48,7 @@ void Q9X_PortTrapInit(void);
 void Q9X_PlatformBanner(void);
 static inline uint32_t Q9X_PortMemoryInit(const struct q9_boot_memory *m)
 { (void)m; return Q9_ERR_OK; }
+uint32_t zero_platform_bind(void);
 uint32_t Q9X_PlatformBindModules(void);
 uint32_t Q9X_PlatformBindSystem(void);
 static inline void Q9X_FilterServices(void) {}

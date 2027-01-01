@@ -3,7 +3,7 @@
   "groups": {
     "sessions": ["q9sh", "login", "tsmon"],
     "pipe": ["pipeman", "$pipe"],
-    "zero_loader": ["sdpi", "picprobe", "vidpi", "winman"],
+    "zero_loader": ["sdpi", "picprobe", "vidpi", "winman", "platform"],
     "paramblock_pty": ["pkman", "pkdvr", "pty0", "tty0", "pty1", "tty1"],
     "pc_base": ["platform", "rtcpc", "init", "ioman", "scf", "sc16550", "nuldrv", "pipeman", "rbf"],
     "pc_ssh": ["@paramblock_pty", "pcrng", "rng"],

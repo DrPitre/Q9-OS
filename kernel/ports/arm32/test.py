@@ -101,6 +101,8 @@ for boot in (['-kernel', str(out / 'kernel.elf')],
                           stderr=subprocess.STDOUT, cwd=here) as vm:
         try:
             output = expect(vm, b'zero> ')
+            assert output.count(b'zero> ') == 1, output
+            assert output.count(b'Diagnostic monitor.') == 1, output
             for marker in (b'ARM32 Q$Time', b'argument 51390042', b'ARM32 kernel test PASS', b'USB controller ready',
                            b'USB link stage 1'):
                 if marker not in output:
@@ -110,8 +112,9 @@ for boot in (['-kernel', str(out / 'kernel.elf')],
                                    (b'abc\x03', b'zero> ')]:
                 vm.stdin.write(request + (b'' if request.endswith(b'\x03') else b'\r\n'))
                 vm.stdin.flush()
-                if reply not in expect(vm, b'zero> '):
-                    raise SystemExit(f'{boot}: bad response for {request!r}')
+                response = expect(vm, b'zero> ')
+                if reply not in response or response.count(b'zero> ') != 1:
+                    raise SystemExit(f'{boot}: bad response for {request!r}: {response!r}')
             if boot[0] == '-device':
                 def command(line):
                     vm.stdin.write(line + b'\r')

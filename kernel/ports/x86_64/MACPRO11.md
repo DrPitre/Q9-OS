@@ -44,3 +44,14 @@ QEMU with IA32 OVMF and the `Conroe` CPU model discovered the image over emulate
 For the first network loop, try a small IA32 iPXE or GRUB loader on local media. Verify link and device discovery on each actual Ethernet port and serve the tested IA32 Q9 application from the Studio over the direct cable. Publishing a freshly built EFI app initially carries the new kernel and its matching modules together. Test firmware packet support first, then an iPXE native driver or a temporary Linux-based loader if firmware networking is unavailable. Keep the locally bootable image available during this work. A successful run is a rebuild on the Studio, a reboot of the Mac Pro and execution of the new kernel without swapping sticks. [iPXE chainloading](https://ipxe.org/howto/chainloading)
 
 The reported MacPro1,1 Ethernet family is Intel 80003ES2LAN. Q9's current `driver/network/e1000/e1000.c` accepts `8086:100e` for QEMU and `8086:1502` for the Dell 82579. Use the actual PCI IDs to decide how much can be reused. Verify BARs, MAC/PHY initialization, DMA address limits and TX/RX descriptor behavior for the identified controller. Confirm simple frame round trips before enabling interrupts. The QEMU e1000 test exercises a different device. [MacPro1,1 Linux PCI probes](https://github.com/linuxhw/LsPCI/tree/master/Desktop/Apple/MacPro1/MacPro1%2C1)
+
+## Native SATA profile
+
+Set both `Q9_X64_MACPRO11=1` and `Q9_X64_DISK=1` for the x86-64 build, then
+run the same IA32 EFI build command. This loader uses the common native SATA
+stage. That stage reads `/Q9X64/q9boot` from a prepared Q9 volume and uses the
+embedded recovery stream if the disk boot files fail validation.
+
+Run `python3 kernel/ports/x86_64/test_uefi.py "$out" "$firmware" --ia32`
+to boot the loader from an emulated SATA EFI volume and read a file from
+the native Q9 volume. Both test drives are disposable disk images.

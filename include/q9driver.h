@@ -6,6 +6,7 @@
 #include <stddef.h>
 #define Q9A_DRIVER_ABI 1U
 #define Q9A_DRIVER_MAGIC UINT64_C(0x3156524439413951)
+/* IOMan starts local drivers with a=services and b=descriptor port. */
 enum q9a_driver_operation {
     Q9D_START, Q9D_READ, Q9D_WRITE, Q9D_POLL, Q9D_STOP,
     Q9D_CONNECTED, Q9D_RX_COUNT, Q9D_RX_READ, Q9D_TX_SPACE, Q9D_TX_WRITE,
@@ -15,7 +16,12 @@ enum q9a_driver_operation {
     Q9D_MOUSE, Q9D_VIEWPORT, Q9D_POINTER, Q9D_GP_LIST, Q9D_WINDOW_DEFAULTS, Q9D_SESSION, Q9D_WINDOW_END, Q9D_GP_GROUP, Q9D_CANVAS_MOUSE,
     Q9D_WRITE_RECORD, Q9D_NET_MTU,
     /* Optional receive burst hint in full frames. Nonpositive means unspecified. */
-    Q9D_NET_RX_BURST, Q9D_MILLIS, Q9D_BLOCK_REPORT
+    Q9D_NET_RX_BURST, Q9D_MILLIS, Q9D_BLOCK_REPORT,
+    Q9D_ESP_READ, Q9D_ESP_WRITE, Q9D_ESP_INFO, Q9D_ESP_SYNC,
+    /* Positive attachment generation, zero when no medium is available. */
+    Q9D_BLOCK_MEDIA,
+    Q9D_BACKDROP, Q9D_DISPLAY_INFO, Q9D_WINDOW_BACKDROP, Q9D_CANVAS_SIZE,
+    Q9D_WIFI_RESET
 };
 struct q9a_session {
     const char *program;
@@ -28,6 +34,7 @@ struct q9a_window_defaults {
 };
 struct q9a_output_span { const unsigned char *bytes; unsigned int count; };
 struct q9a_block_read { uint64_t sector; void *buffer; };
+struct q9a_removable_read { struct q9a_block_read read; uint32_t generation; };
 struct q9a_block_info { uint64_t sectors; uint32_t sector_size,read_only; };
 struct q9a_usb_status {
     uint32_t initialized,mounted,connected,resets,enumerations,descriptors;

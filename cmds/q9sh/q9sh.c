@@ -2355,7 +2355,7 @@ static long read_tty_line(Q9SH_State *st, long path, char *line, long max)
     for (;;) {
         long pos = st->hist_count;
         edit->length = edit->cursor = 0;
-        edit->breaks = (1U<<9)|(1U<<14)|(1U<<16);
+        edit->breaks = Q9_SCF_SHELL_BREAKS;
         put(PATH_STDOUT,prompt);
         for (;;) {
             long status = q9_setstat(path,Q9A_SS_PRELOAD,edit);
@@ -2369,12 +2369,25 @@ static long read_tty_line(Q9SH_State *st, long path, char *line, long max)
             }
             if (status || n <= 0 || line[n-1] == 13) return n;
             long cursor = 0, length = n-1;
-            while (cursor < n && line[cursor]!=9 && line[cursor]!=14 && line[cursor]!=16) ++cursor;
+            while (cursor < n && ((unsigned char)line[cursor] >= 32 ||
+                   !(Q9_SCF_SHELL_BREAKS & (1U << (unsigned char)line[cursor])))) ++cursor;
             if (cursor == n) return n;
             int key = line[cursor];
             for (long i=0; i<length; ++i) edit->text[i]=line[i+(i>=cursor)];
             edit->text[length]=0;
-            if (key == 9) complete_tab(st,prompt,edit->text,&length,&cursor);
+            if (key == Q9_SCF_FILES || key == Q9_SCF_APPS) {
+                uint32_t grid = 0;
+                if (!q9_getstat(path,Q9A_SS_WSIZE,&grid) && grid) {
+                    char command[48];
+                    copy(command, key == Q9_SCF_FILES ?
+                         "/dd/CMDS/fbrowse /dd <>>>/w &" : "/dd/CMDS/fbrowse /dd/CMDS <>>>/w &",
+                         sizeof(command)-1);
+                    put_cr(PATH_STDOUT);
+                    run_line(st,command);
+                    put(PATH_STDOUT,prompt);
+                    edit_tail(edit->text,0,length,cursor,0);
+                }
+            } else if (key == 9) complete_tab(st,prompt,edit->text,&length,&cursor);
             else if ((key == 16 && pos > 0) || (key == 14 && pos < st->hist_count)) {
                 if (pos == st->hist_count) copy(draft,edit->text,LINE_MAX);
                 pos += key == 16 ? -1 : 1;

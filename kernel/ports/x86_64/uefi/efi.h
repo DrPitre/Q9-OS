@@ -31,9 +31,14 @@ struct efi_boot {
     efi_status (*free_pool)(void *);
     void *before_handle_protocol[9];
     efi_status (*handle_protocol)(void *, const struct efi_guid *, void **);
-    void *before_exit_boot[9];
+    void *before_load_image[5];
+    efi_status (*load_image)(uint8_t, void *, void *, const void *, size_t, void **);
+    efi_status (*start_image)(void *, size_t *, void **);
+    void *exit_image, *unload_image;
     efi_status (*exit_boot)(void *, size_t);
-    void *before_locate_handles[9];
+    void *next_monotonic_count;
+    efi_status (*stall)(size_t);
+    void *before_locate_handles[7];
     efi_status (*locate_handles)(uint32_t, const struct efi_guid *, void *, size_t *, void ***);
     efi_status (*locate_protocol)(const struct efi_guid *, void *, void **);
 };
@@ -81,6 +86,8 @@ struct efi_memory {
 
 _Static_assert(offsetof(struct efi_system, boot) == (sizeof(void *) == 4 ? 60 : 96), "UEFI system table");
 _Static_assert(offsetof(struct efi_boot, handle_protocol) == 24 + 16 * sizeof(void *), "UEFI handle services");
+_Static_assert(offsetof(struct efi_boot, load_image) == 24 + 22 * sizeof(void *), "UEFI image load service");
+_Static_assert(offsetof(struct efi_boot, stall) == 24 + 28 * sizeof(void *), "UEFI stall service");
 _Static_assert(offsetof(struct efi_boot, exit_boot) == 24 + 26 * sizeof(void *), "UEFI exit service");
 _Static_assert(offsetof(struct efi_boot, locate_handles) == 24 + 36 * sizeof(void *), "UEFI handles lookup");
 _Static_assert(offsetof(struct efi_boot, locate_protocol) == 24 + 37 * sizeof(void *), "UEFI locate service");

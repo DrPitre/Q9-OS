@@ -22,7 +22,6 @@ static struct q9_usb_bus keyboard;
 static struct q9_usb_keyboard keys;
 static uint32_t pixels[768][1032];
 static unsigned text_blits, text_cells, raster_cells;
-static const char *expected_task_label;
 static int64_t display(void *ctx, uint64_t op, uintptr_t a, uintptr_t b)
 {
     (void)ctx;
@@ -34,12 +33,6 @@ static int64_t display(void *ctx, uint64_t op, uintptr_t a, uintptr_t b)
         const struct wm_span *span = (const struct wm_span *)a;
         ++text_blits;
         text_cells += span->count;
-        if (expected_task_label) {
-            assert(span->y == rows - 1 && span->count == 5);
-            for (unsigned i = 0; i < span->count; ++i)
-                assert(span->cells[i].glyph == expected_task_label[i]);
-            expected_task_label = NULL;
-        }
     }
     return wm_display_op(op, a, b);
 }
@@ -97,7 +90,7 @@ static void check_size(unsigned w, unsigned h)
 static void check_frame(uint32_t color)
 {
     unsigned active = focus == 0;
-    uint32_t title = pixel_color(active ? 0x28547c : 0x303d51);
+    uint32_t title = pixel_color(active ? ACTIVE_HEADER : INACTIVE_HEADER);
     uint32_t surround = pixel_color(windows[0].background[0]);
     for (unsigned y = 0; y < 384; ++y) {
         for (unsigned x = 0; x < 512; ++x) {
@@ -116,7 +109,7 @@ static void check_focus(unsigned id, unsigned expected_raster)
 {
     struct rect old = windows[focus].box, next = windows[id].box;
     /* Budget at most both perimeters, two cursors and the covered portion. */
-    unsigned budget = 2 * (old.w + old.h + next.w + next.h) - 8 + 2;
+    unsigned budget = 2 * (old.w + old.h + next.w + next.h) - 8 + 2 + 2 * cols;
     for (unsigned y = next.y; y < next.y + next.h; ++y)
         for (unsigned x = next.x; x < next.x + next.w; ++x)
             budget += owners[y][x] != id;
@@ -137,11 +130,13 @@ static void check_focus(unsigned id, unsigned expected_raster)
 #include "graphics_test.h"
 static void check_native_font(unsigned columns, unsigned width, unsigned height)
 {
-    assert(grid(columns) > 0 && cell_width == width && cell_height == height);
+    unsigned copies = columns == 40 && height == 43 ? 2 : 1;
+    assert(grid(columns) > 0 && cell_width == width * copies && cell_height == height);
     const uint32_t palette[16] = {0x0000ff, 0xff0000};
     const uint32_t shades[] = {0x0000ff, 0x5500aa, 0xaa0055, 0xff0000};
     struct wm_cell cell = {' ', 1, 0};
-    unsigned slot = width == 30 ? 6 : height == 22 ? 4 : height == 45 ? 5 :
+    unsigned slot = width == 13 ? 8 : height == 43 ? 7 : width == 30 ? 6 :
+                    height == 22 ? 4 : height == 45 ? 5 :
                     width == 8 ? 1 : width == 12 ? 2 : 3;
     assert(display_cell_pixels());
     struct wm_font_view font = font_view(0xc800 + slot);
@@ -156,9 +151,9 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
             unsigned stride = (width + 3) / 4;
             for (unsigned j = 0; j < stride; j++)
                 row |= (uint64_t)font.bytes[(i * height + y) * stride + j] << (8 * j);
-            for (unsigned x = 0; x < width; ++x)
+            for (unsigned x = 0; x < cell_width; ++x)
                 assert(screen.pixels[(offset_y + y) * screen.pitch + offset_x + x] ==
-                       shades[(row >> (2 * x)) & 3]);
+                       shades[(row >> (2 * (x / copies))) & 3]);
         }
     }
     cell.glyph = 'W';
@@ -168,15 +163,16 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
         uint32_t bg = chrome_row(palette[0], ((y + 1) * 16 - 1) / height);
         const uint32_t chrome[] = {bg, shade(palette[1], bg), shade(bg, palette[1]), palette[1]};
         uint64_t row = glyph_row('W', y, width, &font);
-        for (unsigned x = 0; x < width; ++x)
-            assert(screen.pixels[(offset_y + y) * screen.pitch + offset_x + x] == chrome[(row >> (2 * x)) & 3]);
+        for (unsigned x = 0; x < cell_width; ++x)
+            assert(screen.pixels[(offset_y + y) * screen.pitch + offset_x + x] ==
+                   chrome[(row >> (2 * (x / copies))) & 3]);
     }
     cell.glyph = ' ';
     cell.style = WM_FRAME_LEFT | WM_FRAME_RIGHT | WM_FRAME_BOTTOM;
     assert(!blit(&span));
     for (unsigned y = 0; y < height; ++y)
-        for (unsigned x = 0; x < width; ++x) {
-            unsigned edge = x == 0 || x == width - 1 || y == height - 1;
+        for (unsigned x = 0; x < cell_width; ++x) {
+            unsigned edge = x == 0 || x == cell_width - 1 || y == height - 1;
             assert(screen.pixels[(offset_y + y) * screen.pitch + offset_x + x] == palette[edge]);
         }
     cell.glyph = 255;
@@ -187,10 +183,10 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
     }
     cell.style = WM_UNDERLINE;
     assert(!blit(&span));
-    assert(screen.pixels[(offset_y + height - 1) * screen.pitch + offset_x + width - 1] == palette[1]);
+    assert(screen.pixels[(offset_y + height - 1) * screen.pitch + offset_x + cell_width - 1] == palette[1]);
     cell.style |= WM_CURSOR;
     assert(!blit(&span));
-    assert(screen.pixels[(offset_y + height - 1) * screen.pitch + offset_x + width - 1] == palette[0]);
+    assert(screen.pixels[(offset_y + height - 1) * screen.pitch + offset_x + cell_width - 1] == palette[0]);
     cell.glyph = ' ';
     cell.style = WM_CURSOR;
     const unsigned shapes[] = {0xb0, 0xb1, 0xf0};
@@ -199,7 +195,7 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
         assert(!blit(&span));
         for (unsigned y=0; y<height; ++y)
             for (unsigned x=0; x<width; ++x) {
-                unsigned row=y*8/height, col=x*8/width;
+                unsigned row=y*8/height, col=(x/copies)*8/width;
                 unsigned on = i==2 ? (row==1 || row==3 || row==5) && col<7 :
                                     (col+i*row)%2 == 0;
                 assert(screen.pixels[(offset_y + y) * screen.pitch + offset_x + x] == palette[on]);
@@ -275,7 +271,7 @@ static void resize_test(void)
     unsigned x = w->box.x, y = w->box.y;
     SEND(1, "\033\053\314\002\206\000\010\000\001\000\002\252\377");
     SEND(1, "\014Hello\r\nWorld");
-    move_mouse((int)((x+15)*cw) - (int)mouse.x, (int)((y+7)*ch) - (int)mouse.y, 0);
+    move_mouse((int)((x+16)*cw-1) - (int)mouse.x, (int)((y+8)*ch-1) - (int)mouse.y, 0);
     assert(mouse.window == 2 && overlay.width == 8);
     move_mouse(0, 0, 1);
     assert(drag == 1 && resizing);
@@ -360,53 +356,79 @@ static void desktop_test(void)
     assert(!memcmp(w->program,"q9sh",4));
     unsigned close_x = offset_x + (b.x + b.w - 3) * cell_width;
     unsigned title_y = offset_y + b.y * cell_height;
-    assert(pixels[title_y][close_x] == chrome_row(0xa13f57, 0));
-    assert(pixels[title_y + 10][close_x] == 0xa13f57);
-    assert(pixels[title_y + 5][close_x + 1] == 0xf0f5fa);
+    assert(pixels[title_y][close_x] == chrome_row(0x854052, 0));
+    assert(pixels[title_y + 10][close_x] == 0x854052);
+    assert(pixels[title_y + 5][close_x + 1] == ACTIVE_LABEL);
     mouse.y=8;
     title_press(1,(b.x+6)*cw,b.y*ch+8,1000);
     drag=WM_COUNT;
     title_press(1,(b.x+6)*cw,b.y*ch+8,1300);
     assert(w->maximized && w->box.w==cols && w->box.h==rows);
+    assert(button(1, cols-5)==TITLE_RESTORE);
     title_press(1,6*cw,8,2000);
     title_press(1,6*cw,8,2170);
     assert(!w->maximized && !memcmp(&b,&w->box,sizeof b));
+    /* Controls act on release, cancel outside, and restore exact pixel geometry. */
+    w->pixel_remainder=(struct rect){3,5,3,5};
+    move_mouse(0,0,0);
+    struct rect exact=window_pixels(w);
+    mouse.x=exact.x+exact.w-5*cw+2;
+    mouse.y=exact.y+8;
+    move_mouse(0,0,1);
+    assert(pressed_control==TITLE_MAXIMIZE && pressed_inside && !w->maximized);
+    move_mouse(-2*(int)cw,0,0);
+    assert(!pressed_control && !w->maximized);
+    move_mouse(2*cw,0,0);
+    move_mouse(0,0,1);
+    move_mouse(0,0,0);
+    assert(w->maximized);
+    w->row=rows-3;
+    w->text[0][0].glyph='P';
+    mouse.x=(cols-5)*cw+2;
+    mouse.y=8;
+    move_mouse(0,0,1);
+    move_mouse(0,0,0);
+    struct rect restored=window_pixels(w);
+    assert(!w->maximized && !memcmp(&exact,&restored,sizeof exact));
+    assert(w->text[0][0].glyph=='P' && w->row==height(w)-1);
+    w->pixel_remainder=(struct rect){0};
+    redraw();
     for(unsigned edge=1;edge<=10;edge++) {
         if(edge==3 || edge==7) continue;
-        unsigned x=edge&1?b.x:edge&2?b.x+b.w-1:b.x+5;
-        unsigned y=edge&4?b.y:edge&8?b.y+b.h-1:b.y+4;
-        mouse.y=y*ch;
-        title_press(1,x*cw,y*ch,3000);
+        unsigned x=(edge&1)?b.x*cw:(edge&2)?(b.x+b.w)*cw-2:(b.x+5)*cw;
+        unsigned y=(edge&4)?b.y*ch:(edge&8)?(b.y+b.h)*ch-2:(b.y+4)*ch;
+        mouse.y=y;
+        title_press(1,x,y,3000);
         assert(drag==1 && resizing==edge);
         struct rect before = window_pixels(w);
-        drag_window(x * cw + 1, y * ch + 1);
+        drag_window(x+1,y+1);
         struct rect after = window_pixels(w);
         assert(after.x == before.x + !!(edge & LEFT_EDGE));
         assert(after.y == before.y + !!(edge & TOP_EDGE));
         assert(after.w == before.w + !!(edge & RIGHT_EDGE) - !!(edge & LEFT_EDGE));
         assert(after.h == before.h + !!(edge & BOTTOM_EDGE) - !!(edge & TOP_EDGE));
-        drag_window((x+1)*cw,(y+1)*ch);
+        drag_window(x+cw,y+ch);
         assert(w->box.w==b.w+(edge&2?1:0)-(edge&1?1:0));
         assert(w->box.h==b.h+(edge&8?1:0)-(edge&4?1:0));
-        drag_window(x*cw,y*ch);
+        drag_window(x,y);
         drag=WM_COUNT;
         assert(!memcmp(&w->box,&b,sizeof b));
     }
-    for (unsigned right = 7; right <= 15; right += 2) {
+    for (unsigned right = 9; right <= 15; right += 2) {
         assert(!button(1, b.w - right));
         unsigned x = offset_x + (b.x + b.w - right) * cell_width;
-        assert(pixels[title_y][x] == chrome_row(0x28547c, 0));
-        assert(pixels[title_y + 10][x] == 0x28547c);
+        assert(pixels[title_y][x] == chrome_row(ACTIVE_HEADER, 0));
+        assert(pixels[title_y + 10][x] == ACTIVE_HEADER);
     }
     assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && info.volume==100);
     title_control(1,'_');
-    assert(!shown(1) && focus!=1 && task_at(0)==1);
-    select_window(task_at(0));
-    assert(shown(1) && focus==1 && task_at(0)==WM_COUNT);
+    struct tasks tasks = collect_tasks();
+    unsigned second = tasks.width;
+    assert(!shown(1) && focus!=1 && task_at(second)==1);
+    select_window(task_at(second));
+    assert(shown(1) && focus==1 && task_at(second)==1);
     title_control(0, '_');
-    expected_task_label = " /w1 ";
-    task_strip();
-    assert(!expected_task_label);
+    assert(windows[0].minimized && task_at(0)==0);
     select_window(task_at(0));
     select_window(1);
     keypress(4,43);
@@ -421,8 +443,10 @@ static void desktop_test(void)
     title_control(1,'X');
     assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && info.signal==Q9A_S_QUIT);
     assert(!w->ended);
+    info.signal=0;
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && !info.signal);
     info=(struct q9a_session){0};
-    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && !w->ended);
+    assert(!q9a_driver_dispatch(0,Q9D_SESSION,(uintptr_t)&info,1) && w->ended);
     text_cells = raster_cells = 0;
     assert(!q9a_driver_dispatch(0,Q9D_WINDOW_END,0,1) && w->ended && w->detached);
     assert(text_cells + raster_cells < cols * rows);
@@ -506,7 +530,7 @@ static void pointer_test(void)
     assert(target_at(before.x + before.w + 2, before.y + 8) == 1);
 
     graphics_mode(1, 1);
-    memset(surfaces[1].back, 3, sizeof surfaces[1].back);
+    memset(surfaces[1].back, 3, WM_WIDTH * WM_HEIGHT);
     dirty_all(&surfaces[1]);
     present(1);
     assert(pixels[before.y + before.h/2 + 5][before.x + before.w/2 + 3] == defaults[3]);
@@ -543,7 +567,7 @@ static void pointer_test(void)
     assert(pixels[0][offset_x] == defaults[1]);
     static uint8_t surface[WM_WIDTH * WM_HEIGHT];
     static const uint32_t pal[256] = {0x123456};
-    struct wm_raster r = {0,0,80,24,0,0,80,surface,pal,0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0}};
+    struct wm_raster r = {0,0,80,24,0,0,80,surface,pal,0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT};
     move_mouse(60,28,0);
     assert(!raster(&r) && pixels[28][offset_x + 80] == 0xffffff);
     move_mouse(20,0,0);
@@ -690,7 +714,7 @@ static void check_scaled_spans(void)
             for (unsigned left=0; left<width; left+=7) {
                 unsigned count=width-left<7 ? width-left : 7;
                 struct wm_raster part = {0,0,width,height,left,row,count,source,colors,
-                                         0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0}};
+                                         0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT};
                 assert(!raster_cells_span(&part));
             }
         }
@@ -752,6 +776,23 @@ static void widescreen_test(void)
     puts("PASS 1080p grid and native-resolution console glyphs");
 }
 
+static void wsxga_text_test(void)
+{
+    static uint32_t frame[1050][1688];
+    q9_fb_init(&screen, &frame[0][0], 1680, 1050, 1688, 1050, NULL, NULL);
+    grid_cols = grid_rows = 0;
+    check_native_font(80, 21, 43);
+    assert(offset_x == 0 && offset_y == 9);
+    assert(font_view(0).version == lookup(0xc807)->version);
+    check_native_font(40, 21, 43);
+    assert(offset_x == 0 && offset_y == 9);
+    assert(font_view(0).version == lookup(0xc807)->version);
+    check_native_font(0, 13, 21);
+    assert(offset_x == 8 && offset_y == 21);
+    assert(font_view(0).version == lookup(0xc808)->version);
+    puts("PASS 1680 x 1050 native glyphs in 80, 40 and 128 columns");
+}
+
 static void uhd_text_test(void)
 {
     static uint32_t uhd[2160][3848];
@@ -774,6 +815,42 @@ static void uhd_text_test(void)
     puts("PASS 4K smoothing and native 30 × 45 shell and title glyphs");
 }
 
+static void wide_canvas_test(void)
+{
+    static char frame[WM_WIDE_WIDTH * WM_WIDE_HEIGHT];
+    const char block[] = {27, 0x79, 0, 0, 0, 2, (char)128, (char)240};
+    size_t allocated = gp_live;
+    gp_fail = 1;
+    SEND(0, "\033\161\003");
+    assert(!q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0));
+    gp_fail = 0;
+    SEND(0, "\033\161\003");
+    assert(q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0) == (640 | (240 << 16)));
+    for (unsigned y = 0; y < WM_WIDE_HEIGHT; ++y)
+        for (unsigned x = 0; x < WM_WIDE_WIDTH; ++x)
+            frame[y * WM_WIDE_WIDTH + x] = 1 + (x & 1) + 2 * (y & 1);
+    send(0, block, sizeof block);
+    for (unsigned i = 0; i < sizeof frame; i += WM_WIDE_WIDTH)
+        send(0, frame + i, WM_WIDE_WIDTH);
+    SEND(0, "\033\172");
+    assert(!memcmp(surfaces[0].front, frame, sizeof frame));
+    struct rect box = canvas_pixels(&windows[0]);
+    unsigned vw, vh;
+    wm_fit_canvas(box.w, box.h, &vw, &vh);
+    unsigned ox = offset_x + box.x + (box.w - vw) / 2;
+    unsigned oy = offset_y + box.y + (box.h - vh) / 2;
+    assert(vw >= WM_WIDE_WIDTH && vh >= WM_WIDE_HEIGHT);
+    for (unsigned y = 0; y < vh; ++y)
+        for (unsigned x = 0; x < vw; ++x) {
+            unsigned px = x * WM_WIDE_WIDTH / vw, py = y * WM_WIDE_HEIGHT / vh;
+            unsigned color = (uint8_t)frame[py * WM_WIDE_WIDTH + px];
+            assert(pixels[oy + y][ox + x] == pixel_color(surfaces[0].palette[color]));
+        }
+    SEND(0, "\033\161\000");
+    assert(gp_live == allocated);
+    puts("PASS wide canvas retains one-pixel strokes in every column and row");
+}
+
 int main(int argc, char **argv)
 {
     check_defaults();
@@ -783,6 +860,7 @@ int main(int argc, char **argv)
     keyboard.window_keys = 1;
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
     check_size(80, 24);
+    wide_canvas_test();
     check_scaled_spans();
     blink_test();
     assert(argc > 4);
@@ -805,7 +883,7 @@ int main(int argc, char **argv)
             assert(windows[id].font == (200 + i) << 8);
         }
     }
-    assert(gp_used == 4 * 173568 + 92160);
+    assert(gp_used == 4 * 173568 + 92160 + 256 * (6 * 43 + 4 * 21));
     screen_mode(40);
     for (unsigned id = 0; id < 4; ++id)
         assert(font_view(windows[id].font).version == lookup(((200 + id) << 8) + 3)->version);
@@ -818,7 +896,7 @@ int main(int argc, char **argv)
             kill_buffer((200 + id) << 8);
         }
     }
-    assert(gp_used == 173568 + 92160);
+    assert(gp_used == 173568 + 92160 + 256 * (6 * 43 + 4 * 21));
     screen_mode(80);
     for (unsigned id = 1; id < WM_COUNT; ++id)
         windows[id].hidden = 1; /* Restore the single-shell startup layout. */
@@ -854,7 +932,7 @@ int main(int argc, char **argv)
     send(1, legacy + 1023, 1);
     assert(!pixels[0][offset_x] && pixels[0][offset_x + 11] == 0xffffff);
     SEND(0, "\033\052\011\000");
-    assert(!lookup(0x901) && gp_used == 173568 + 92160);
+    assert(!lookup(0x901) && gp_used == 173568 + 92160 + 256 * (6 * 43 + 4 * 21));
     SEND(0, "\033\072\000\000\014");
     SEND(1, "\033\072\000\000");
     SEND(1, "\033\053\011\001\005\000\010\000\010\000\003\033\015\000");
@@ -886,14 +964,17 @@ int main(int argc, char **argv)
     unsigned fw = frame_font.bytes ? frame_font.width : 8;
     unsigned fh = frame_font.bytes ? frame_font.height : 8;
     for (unsigned y = 0; y < cell_height; ++y) {
-        unsigned glyph_y = ((y + 1) * fh - 1) / cell_height;
+        unsigned pad = cell_height / 8;
+        unsigned relative = y - pad;
+        unsigned ink_height = cell_height - 2 * pad;
+        unsigned glyph_y = relative < ink_height ? ((relative + 1) * fh - 1) / ink_height : 0;
         uint64_t name[] = {glyph_row('/', glyph_y, fw, &frame_font),
                            glyph_row('w', glyph_y, fw, &frame_font), glyph_row('1', glyph_y, fw, &frame_font)};
         for (unsigned x = 0; x < cell_width; ++x) {
             unsigned glyph_x = ((x + 1) * fw - 1) / cell_width;
             for (unsigned i = 0; i < 3; ++i)
-                assert((pixels[offset_y + y][offset_x + (2 + i) * cell_width + x] == 0xf0f5fa) ==
-                       (((name[i] >> (2 * glyph_x)) & 3) == 3));
+                assert((pixels[offset_y + y][offset_x + (2 + i) * cell_width + x] == ACTIVE_LABEL) ==
+                       (relative < ink_height && ((name[i] >> (2 * glyph_x)) & 3) == 3));
         }
     }
     const struct { unsigned mod, code, expected; } cycle[] = {
@@ -907,7 +988,7 @@ int main(int argc, char **argv)
         keypress(cycle[i].mod, cycle[i].code);
         q9a_driver_dispatch(0, Q9D_POLL, 0, 0);
         assert(focus == cycle[i].expected);
-        check_frame(defaults[focus == 0 ? 11 : 8]);
+        check_frame(focus == 0 ? defaults[11] : INACTIVE_EDGE);
         /* Home reaches the active path as CSI H. The shifted test also repeats. */
         if (cycle[i].code == 0x4a) {
             const char *sequence = cycle[i].mod ? "\033[H\033[H" : "\033[H";
@@ -1006,6 +1087,7 @@ int main(int argc, char **argv)
         for (unsigned x = 1024; x < 1032; x++)
             assert(pixels[y][x] == 0x5a5a5a5a);
     widescreen_test();
+    wsxga_text_test();
     uhd_text_test();
     assert(!q9a_driver_dispatch(0, Q9D_STOP, 0, 0) && !gp_live && !gp_used);
     puts("PASS Pi windows: geometry, keyboard routing, palette, controls, overlap, scroll and pitch");

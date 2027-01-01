@@ -98,7 +98,7 @@ int test(void)
         *byte=255;int valid=q9a_block_descriptor_parse(&view,&descriptor);*byte=saved;
         if(valid) return 26;
     }
-    struct q9a_io_dependencies deps={.allocate=allocate,.release=release,.path_limit=64,.remote_count=2,.system_device="/sd0",
+    struct q9a_io_dependencies deps={.allocate=allocate,.release=release,.path_limit=64,.system_device="/sd0",
         .link_module=link_module,.unlink_module=unlink_module,.instantiate=instantiate};
     if(q9a_ioman_start(io_data,sizeof(io_data),&deps,&io) || io.abi!=Q9A_IO_ABI) return 4;
     if(io.fork(io_data,1,0,"/dd",0)) return 5;

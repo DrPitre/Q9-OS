@@ -180,7 +180,12 @@ static int apple_graphics(struct efi_system *system, struct pc_video *video)
         system->boot->locate_protocol(&framebuffer, NULL, (void **)&info)) return 0;
     if (!info || info->get(info, &base, &bytes, &pitch, &width, &height, &depth) ||
         base > UINT32_MAX || depth != 32 || width < 1024 || height < 768) return 0;
-    /* Use a supported 1024x768 viewport with the firmware's scanline pitch. */
+    const struct pc_video native = {PC_VIDEO_MAGIC, (uint32_t)base, pitch, width, height};
+    if (pc_video_valid(&native) && bytes >= pitch * height) {
+        *video = native;
+        return 1;
+    }
+    /* Some firmware reports a scanout outside the renderer's supported range. */
     *video = (struct pc_video){PC_VIDEO_MAGIC, (uint32_t)base, pitch, 1024, 768};
     return pc_video_valid(video) && bytes >= pitch * video->height;
 }
@@ -252,7 +257,7 @@ efi_status efi_main(void *handle, struct efi_system *system)
         return status;
     }
     uint64_t disk_buffer = 0;
-#ifndef __i386__
+#ifdef Q9_EFI_SATA_BOOT
     disk_buffer = UINT32_MAX - PAGE_SIZE;
     status = boot->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
                                   DISK_PAGES, &disk_buffer);
@@ -273,7 +278,7 @@ efi_status efi_main(void *handle, struct efi_system *system)
     uint32_t *info = (void *)PC_EFI_INFO;
     uint32_t *module = info + 32;
     copy((uint8_t *)info + PC_EFI_VIDEO_SLOT, &video, sizeof(video));
-    info[0] = 0x48 | PC_EFI_DISK_FLAG;
+    info[0] = 0x48 | PC_EFI_DISK_FLAG | (gop ? 0 : PC_EFI_APPLE_VIDEO_FLAG);
     info[PC_EFI_DISK_SLOT / sizeof(*info)] = (uint32_t)disk_buffer;
     info[5] = 1;
     info[6] = PC_EFI_INFO + 32 * sizeof(*info);

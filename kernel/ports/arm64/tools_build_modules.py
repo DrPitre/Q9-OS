@@ -9,9 +9,10 @@ import struct
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
 from q9build.bom import expand
+from q9build.remote_control import remote_options
 from q9build.module_format import seal, FORMAT_REVISION, MODULE_SYNC
 from q9build.device_descriptor import (BOOT_WINDOW_UNITS, window_selector, build_descriptor,
-                                       build_remote_descriptor, build_block_descriptor)
+                                       build_remote_descriptor, build_block_descriptor, BLOCK_MANAGER_REMOVABLE)
 from system_image import BASE_PROGRAMS, PI_PROGRAMS, DISK_COMMANDS, PI_DISK_COMMANDS, stage
 import subprocess
 
@@ -46,6 +47,9 @@ programs += disk_programs
 if os.environ.get('Q9A_DHF') == '1': programs += [('dhfmgr', -3), ('dhfdrv', -8)]
 if os.environ.get('Q9A_RFM_TEST') == '1': programs += [('rfmcheck', 17), ('scfcheck', 18), ('optcheck', 20)]
 pi400=os.environ.get('Q9A_BOARD')=='pi400'
+remote_flags, remote_guest = remote_options(out)
+if remote_flags and (not pi400 or os.getenv('Q9A_WIFI_PROBE') != '1' or remote_guest is not None):
+    raise SystemExit('ARM64 remote control requires the Pi network profile and DHCP.')
 target = 'pi400' if pi400 else 'arm64-virt'
 disk_commands = expand(target, 'commands', tools=tool_manifest, arm_programs=DISK_COMMANDS,
                        pi_programs=PI_DISK_COMMANDS, shared=distribution.SHARED,
@@ -130,7 +134,7 @@ for name, command in programs:
     if name == 'ddsync': extra += ['-I'+str(q9rt), '-DQ9_INSTALL_IMAGE="q9pi400.img"']
     if name == 'merge': extra = ['-I'+str(here.parents[2]/'include'), '-I'+str(q9rt)]
     if name == 'sysgo':
-        extra = ['-I'+str(here.parents[2]/'include'), '-I'+str(q9rt)]
+        extra = ['-I'+str(here.parents[2]/'include'), '-I'+str(q9rt), *remote_flags]
         if os.environ.get('Q9_BOOT_TIMING') == '1':
             extra.append('-DQ9_BOOT_TIMING=1')
             if os.environ.get('Q9_BOOT_TIMING_PORT') == 't0':
@@ -170,6 +174,12 @@ for name, command in programs:
         linked += [plain_entry, runtime]
     if name == 'sysgo':
         linked.append(native_entry)
+        if remote_flags:
+            for source in (here.parents[2]/'cmds/sysgo/remote_control.c',
+                           here.parents[1]/'core/q9k_string.c'):
+                remote_obj = folder/(source.stem+'-remote.o')
+                subprocess.run([cc, *flags, *extra, '-c', str(source), '-o', str(remote_obj)], check=True)
+                linked.append(remote_obj)
     name_asm = folder/(name+'_name.S')
     name_obj = folder/(name+'_name.o')
     name_asm.write_text('.section .rodata.module_name, "a"\n.global q9a_module_name\nq9a_module_name:\n.asciz "'+name+'"\n')
@@ -281,7 +291,7 @@ if name in {n for n, _ in programs} | {'init', 'kernel'}: raise SystemExit('dupl
 module = folder/(name+'.mod'); module.write_bytes(build_block_descriptor(remote_config) if pi400 else build_remote_descriptor(remote_config))
 programs.append((name,-9))
 # Further remote drives: Q9A_EXTRA_DEVICES lists descriptor files, separated like PATH. IOMan
-# attaches up to Q9A_REMOTE_DEVICES drives; a descriptor with the manager, driver and port of
+# attaches drives on demand; a descriptor with the manager, driver and port of
 # an attached drive is another name for that drive (for example /h1 for the /dd hardware).
 extra_names = []
 for extra_path in [p for p in os.environ.get('Q9A_EXTRA_DEVICES', '').split(os.pathsep) if p]:
@@ -293,6 +303,10 @@ for extra_path in [p for p in os.environ.get('Q9A_EXTRA_DEVICES', '').split(os.p
         if needed not in built: raise SystemExit(f'{name}: {needed} is not part of this build')
     (folder/(name+'.mod')).write_bytes(build_remote_descriptor(extra))
     programs.append((name, -9)); extra_names.append(name)
+if pi400:
+    (folder/'u0.mod').write_bytes(build_block_descriptor(dict(
+        name='u0', manager='fatfm', driver='usbhost', partition=BLOCK_MANAGER_REMOVABLE, mode=1)))
+    programs.append(('u0', -9))
 from q9build.device_descriptor import build_pipe_descriptor
 pipe_config=json.loads((here.parents[2]/'manager/pipe/pipe_arm64/desc/pipe.json').read_text())
 (folder/(pipe_config['name']+'.mod')).write_bytes(build_pipe_descriptor(pipe_config))

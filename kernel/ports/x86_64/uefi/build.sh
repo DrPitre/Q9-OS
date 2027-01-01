@@ -20,8 +20,10 @@ esac
 # IA32 OVMF can load at the PE preferred base. Keep it clear of Q9's low RAM.
 if [ "$machine" = x86 ]; then set -- /safeseh:no /base:0x10000000; else set --; fi
 target="$target-pc-windows-msvc"
+sata_flags=''
+if [ "$machine" = x64 ] || [ -f "$out/ia32_sata_boot" ]; then sata_flags='-DQ9_EFI_SATA_BOOT'; fi
 flags='-std=c11 -Os -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror'
-"$cc" "--target=$target" $flags $abi_flags -I"$here/../../x86" -I"$here/../../../../tools/image/x86" \
+"$cc" "--target=$target" $flags $abi_flags $sata_flags -I"$here/../../x86" -I"$here/../../../../tools/image/x86" \
     -c "$here/boot.c" -o "$out/$name.obj"
 "$cc" "--target=$target" \
     "-DQ9_DISK_STAGE=\"$out/usb_entry.bin\"" "-DQ9_BOOTFILE=\"$out/q9boot\"" \

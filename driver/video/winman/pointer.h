@@ -2,6 +2,8 @@
 static struct q9a_mouse_state mouse;
 static unsigned pointer_cols, pointer_rows, drawn_version, drawn_x, drawn_y;
 static unsigned drag = WM_COUNT, grab_x, grab_y, resizing;
+static unsigned moving;
+enum { RESIZE_GRIP = 4, MOVE_THRESHOLD = 3, DOUBLE_CLICK_MS = 400, DOUBLE_CLICK_DISTANCE = 5 };
 
 /* Interpolate only the visible sprite. Input coordinates, button edges and
  * hit testing use the latest report, without fractional motion or filtering.
@@ -73,6 +75,7 @@ static struct q9a_canvas_mouse canvas_mouse(unsigned id)
     struct window *w = &windows[id];
     struct q9a_canvas_mouse m = {0,0,0,0,w->press_sequence,w->press_x,w->press_y};
     if (!mouse.connected || !surfaces[id].mode || !shown(id) || !pointer_grid() ||
+        (task_visible() && mouse.y / ch + 1 == rows) ||
         target_at_pointer() != id || drag != WM_COUNT)
         return m;
     struct rect b = canvas_pixels(w);
@@ -82,8 +85,8 @@ static struct q9a_canvas_mouse canvas_mouse(unsigned id)
     unsigned y = mouse.y - b.y - (b.h - vh) / 2;
     if (x < vw && y < vh) {
         m.inside = 1;
-        m.x = x*WM_WIDTH/vw;
-        m.y = y*WM_HEIGHT/vh;
+        m.x = x*surface_width(&surfaces[id])/vw;
+        m.y = y*surface_height(&surfaces[id])/vh;
         m.buttons = mouse.buttons;
     }
     return m;
@@ -92,7 +95,7 @@ static struct q9a_canvas_mouse canvas_mouse(unsigned id)
 static unsigned button_at_pixel(unsigned id, struct rect b, unsigned x)
 {
     unsigned from_right = (b.x + b.w - 1 - x) / cw;
-    return from_right < 6 ? button(id, windows[id].box.w - 1 - from_right) : 0;
+    return from_right < windows[id].box.w ? button(id, windows[id].box.w - 1 - from_right) : 0;
 }
 
 static unsigned resize_corner(unsigned id, unsigned x, unsigned y)
@@ -103,11 +106,11 @@ static unsigned resize_corner(unsigned id, unsigned x, unsigned y)
     struct rect b = window_pixels(w);
     if (x - b.x >= b.w || y - b.y >= b.h)
         return 0;
-    unsigned edge = x - b.x < cw ? LEFT_EDGE : x - b.x >= b.w - cw ? RIGHT_EDGE : 0;
-    if (y - b.y >= b.h - ch) edge |= BOTTOM_EDGE;
-    /* The top four pixels resize. The rest of the title bar moves. */
-    if (y - b.y < ch && (edge || (y - b.y < 4 && !button_at_pixel(id, b, x))))
-        edge |= TOP_EDGE;
+    unsigned side = min_pixel(cw, RESIZE_GRIP);
+    unsigned vertical = min_pixel(ch, RESIZE_GRIP);
+    unsigned edge = x - b.x < side ? LEFT_EDGE : x - b.x >= b.w - side ? RIGHT_EDGE : 0;
+    if (y - b.y >= b.h - vertical) edge |= BOTTOM_EDGE;
+    if (y - b.y < vertical && !button_at_pixel(id, b, x)) edge |= TOP_EDGE;
     return edge;
 }
 static unsigned resize_key(unsigned edge)
@@ -176,11 +179,20 @@ static void update_drag(struct window *w, struct rect next)
     compose_pixels((struct rect){left, top, right - left, bottom - top}, WM_COUNT);
 }
 
+static unsigned distance(unsigned a, unsigned b)
+{
+    return a > b ? a - b : b - a;
+}
+
 static void drag_window(unsigned x, unsigned y)
 {
     struct window *w = &windows[drag];
     struct rect next = window_pixels(w);
     if (!resizing) {
+        if (!moving && distance(x, next.x + grab_x) < MOVE_THRESHOLD &&
+                       distance(y, next.y + grab_y) < MOVE_THRESHOLD) return;
+        moving = 1;
+        last_click = 0;
         next.x = clamp_position((int)x - (int)grab_x, cols * cw - next.w);
         next.y = clamp_position((int)y - (int)grab_y, rows * ch - next.h);
         update_drag(w, next);
@@ -194,12 +206,12 @@ static void drag_window(unsigned x, unsigned y)
     min_h = (min_h < 3 ? 3 : min_h) * ch;
     if (resizing & LEFT_EDGE) {
         unsigned end = next.x + next.w;
-        next.x = clamp_position((int)x - (int)grab_x, end - min_w);
+        next.x = clamp_position((int)x - (int)grab_x, end - min_pixel(end, min_w));
         next.w = end - next.x;
     }
     if (resizing & TOP_EDGE) {
         unsigned end = next.y + next.h;
-        next.y = clamp_position((int)y - (int)grab_y, end - min_h);
+        next.y = clamp_position((int)y - (int)grab_y, end - min_pixel(end, min_h));
         next.h = end - next.y;
     }
     if (resizing & RIGHT_EDGE) {
@@ -214,23 +226,61 @@ static void drag_window(unsigned x, unsigned y)
 }
 
 static unsigned click_id, click_x, click_y;
+static void maximize_window(unsigned id)
+{
+    struct window *w = &windows[id];
+    struct rect b = w->maximized ? w->normal : (struct rect){0, 0, cols, rows};
+    struct rect remainder = w->maximized ? w->normal_remainder : (struct rect){0};
+    if (w->depth || overlaps_protected(id, pixel_box(b, remainder))) return;
+    if (!w->maximized) {
+        w->normal = w->box;
+        w->normal_remainder = w->pixel_remainder;
+    }
+    w->maximized = !w->maximized;
+    w->box = b;
+    w->pixel_remainder = remainder;
+    /* Restoring a smaller viewport must never scroll its backing text. */
+    if (w->col >= width(w)) w->col = width(w) - 1;
+    if (w->row >= height(w)) w->row = height(w) - 1;
+    redraw();
+}
 static void title_control(unsigned id, unsigned cmd)
 {
-    struct window *w=&windows[id];
-    if (cmd=='_') {
-        for (unsigned i=WM_COUNT;i;i--) {
-            unsigned other=order[i-1];
-            if (other==id || !shown(other)) continue;
-            w->minimized=w->hidden=1;
+    struct window *w = &windows[id];
+    if (cmd == TITLE_MAXIMIZE || cmd == TITLE_RESTORE) {
+        maximize_window(id);
+    } else if (cmd == TITLE_MINIMIZE) {
+        for (unsigned i = WM_COUNT; i; i--) {
+            unsigned other = order[i - 1];
+            if (other == id || !shown(other)) continue;
+            w->minimized = w->hidden = 1;
             raise_window(other);
             redraw();
             return;
         }
-    } else if (cmd=='X' && id) {
-        if (w->owner>1) w->closing=w->owner;
-        else escape(id,27,0x24);
+    } else if (cmd == TITLE_CLOSE && id) {
+        if (w->owner > 1) {
+            w->closing = w->owner;
+            compose(w->box.x, w->box.y, w->box.w, 1, id);
+        } else escape(id, 27, 0x24);
     }
-    if (shown(id)) damage(w->box.x,w->box.y,w->box.w,1);
+}
+static void update_title_button(unsigned held, int connected)
+{
+    if (!pressed_control) return;
+    unsigned id = pressed_window, control = pressed_control;
+    const struct window *w = &windows[id];
+    struct rect b = window_pixels(w);
+    int valid = connected && layout == CUSTOM && focus == id && shown(id) &&
+                w->generation == pressed_generation;
+    int inside = valid && mouse.y - b.y < ch && mouse.x - b.x < b.w &&
+                 target_at_pointer() == id && button_at_pixel(id, b, mouse.x) == control;
+    if (!valid || !held) pressed_control = 0;
+    if (pressed_inside != (held && inside)) {
+        pressed_inside = held && inside;
+        compose(w->box.x, w->box.y, w->box.w, 1, id);
+    }
+    if (!held && inside) title_control(id, control);
 }
 static void title_press(unsigned id,unsigned x,unsigned y,uint64_t now)
 {
@@ -239,8 +289,11 @@ static void title_press(unsigned id,unsigned x,unsigned y,uint64_t now)
     int title = y - box.y < ch;
     unsigned control = title ? button_at_pixel(id, box, x) : 0;
     if (control) {
-        last_click=0;
-        title_control(id,control);
+        last_click = 0;
+        pressed_window = id;
+        pressed_control = control;
+        pressed_generation = w->generation;
+        update_title_button(1, 1);
         return;
     }
     resizing=resize_corner(id,x,y);
@@ -250,24 +303,15 @@ static void title_press(unsigned id,unsigned x,unsigned y,uint64_t now)
         grab_x = resizing & RIGHT_EDGE ? box.x + box.w - x : x - box.x;
         grab_y = resizing & BOTTOM_EDGE ? box.y + box.h - y : y - box.y;
     } else if (title) {
-        if (now && last_click && now - last_click < 400 && id == click_id &&
-            x / cw == click_x / cw && y / ch == click_y / ch) {
+        if (now && last_click && now - last_click < DOUBLE_CLICK_MS && id == click_id &&
+            distance(x, click_x) <= DOUBLE_CLICK_DISTANCE && distance(y, click_y) <= DOUBLE_CLICK_DISTANCE) {
             last_click = 0;
-            struct rect b = w->maximized ? w->normal : (struct rect){0,0,cols,rows};
-            struct rect remainder = w->maximized ? w->normal_remainder : (struct rect){0};
-            if (w->depth || overlaps_protected(id, pixel_box(b, remainder))) return;
-            if (!w->maximized) {
-                w->normal = w->box;
-                w->normal_remainder = w->pixel_remainder;
-            }
-            w->maximized = !w->maximized;
-            w->pixel_remainder = remainder;
-            place(w, b);
-            redraw();
+            maximize_window(id);
             return;
         }
         last_click = now; click_id = id; click_x = x; click_y = y;
         if (!w->maximized) {
+            moving = 0;
             drag = id;
             grab_x = x - box.x;
             grab_y = y - box.y;
@@ -283,6 +327,8 @@ static void poll_mouse(uint64_t now)
             break;
         if (!event) {
             snap_pointer();
+            update_title_button(0, 0);
+            last_click = 0;
             mouse.connected = mouse.buttons = mouse.window = 0;
             drag = WM_COUNT;
             continue;
@@ -307,6 +353,7 @@ static void poll_mouse(uint64_t now)
             start_y = visible_y;
             motion_start = now;
         }
+        update_title_button(mouse.buttons & 1, 1);
         unsigned x = mouse.x / cw, y = mouse.y / ch;
         if (layout != CUSTOM || focus != drag)
             drag = WM_COUNT;
@@ -315,18 +362,24 @@ static void poll_mouse(uint64_t now)
             drag = WM_COUNT;
         }
         if ((mouse.buttons & 1) && !(previous_buttons & 1)) {
-            unsigned task=y+1==rows ? task_at(x) : WM_COUNT;
-            unsigned id=task<WM_COUNT ? task : target_at_pointer();
+            if (task_visible() && y+1==rows) {
+                unsigned task = task_at(x);
+                last_click = 0;
+                if (task < WM_COUNT) select_window(task);
+                continue;
+            }
+            unsigned id=target_at_pointer();
+            if (id == WM_COUNT) last_click = 0;
             if (id < WM_COUNT) {
                 /* Latch a press even when release is in the same USB poll. */
                 struct q9a_canvas_mouse m = canvas_mouse(id);
-                if (task == WM_COUNT && m.inside) {
+                if (m.inside) {
                     windows[id].press_x = m.x;
                     windows[id].press_y = m.y;
                     windows[id].press_sequence++;
                 }
                 select_window(id);
-                if (layout==CUSTOM && task==WM_COUNT)
+                if (layout==CUSTOM)
                     title_press(id,mouse.x,mouse.y,now);
             }
         }

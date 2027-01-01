@@ -48,9 +48,9 @@ struct process_paths {
     struct q9a_rfm_job *pending;struct remote_device *pending_device;
     uint16_t chdir_system;struct path_name *chdir_name;uint64_t chdir_token;
 };
-/* One attached remote drive (RFM or DHF descriptor). Its manager and transport keep their state
-   in the kernel blocks of the same index; backend paths 0..31 are numbered per drive. */
+/* Records stay at stable addresses because open paths and jobs retain them. */
 struct remote_device {
+    struct remote_device *next;
     struct state *owner;
     Q9IOMAN_BackendOps backend;
     struct q9a_rfm_ops ops;
@@ -58,13 +58,25 @@ struct remote_device {
     struct q9a_driver_instance block;
     struct q9a_native_allocation fileman;
     uint32_t partition;
-    void *manager_state;
-    unsigned int attached, mode;
+    void *manager_state,*transport_state;
+    unsigned int mode;
     char name[33];
     char manager[32], driver[32];uint64_t port;   /* identity of the hardware */
     unsigned char used[32];
     uint32_t deferred_closes;
     struct q9a_rfm_job close_job;unsigned int close_busy;
+};
+struct remote_alias {
+    struct remote_alias *next;
+    struct remote_device *device;
+    char name[33];
+};
+struct native_device {
+    struct native_device *next;
+    struct q9a_module_view module;
+    struct q9a_native_allocation storage;
+    unsigned failed,type;
+    uint32_t port;
 };
 struct state {
     Q9IOMAN_Manager manager;
@@ -90,13 +102,11 @@ struct state {
     struct console_device consoles[CONSOLES];
     unsigned int console_count,next_handle;
     Q9_AliasList *path_aliases;
-    unsigned int remote_count;
-    struct remote_device remotes[Q9A_REMOTE_DEVICES];
+    struct remote_device *remotes;
     /* Further device names of an attached drive: a descriptor with the same manager, driver
        and port names the same hardware, so it shares the drive instead of a second attachment. */
-    struct { char name[33]; struct remote_device *device; } aliases[Q9A_REMOTE_DEVICES];
-    struct {struct q9a_module_view module;struct q9a_native_allocation storage;unsigned failed,type;} native[12];
-    unsigned native_count;
+    struct remote_alias *aliases;
+    struct native_device *native;
 };
 _Static_assert(sizeof(struct state) <= Q9A_IO_STATE_SIZE, "IOMan state capacity");
 static Q9IOMAN_Status status(struct state *s, int n)
@@ -145,13 +155,8 @@ int q9a_ioman_start(void *ctx, size_t size, const struct q9a_io_dependencies *de
         s->consoles[i].backend.close=term_close;
     }
     s->pipe_backend.open=pipe_open;s->pipe_backend.operate=pipe_operate;s->pipe_backend.close=pipe_close;
-    s->remote_count = deps->remote_count ? deps->remote_count : 1;
-    if (s->remote_count > Q9A_REMOTE_DEVICES) s->remote_count = Q9A_REMOTE_DEVICES;
-    for (unsigned int i = 0; i < Q9A_REMOTE_DEVICES; i++) {
-        struct remote_device *r = &s->remotes[i]; r->owner = s;
-        r->backend.open = remote_open; r->backend.operate = remote_operate; r->backend.close = remote_close;
-    }
     if (deps->path_limit<3 || deps->path_limit>PATHS || q9ioman_init(&s->manager, s->paths, (uint16_t)deps->path_limit)) return -1;
+    q9ioman_enable_backend_growth(&s->manager,deps->allocate,deps->release);
     if(deps->system_device && !same_text(deps->system_device,"/dd") &&
        alias_define(&s->path_aliases,"dd",deps->system_device,deps->allocate,deps->release)) return -1;
     ops->abi = Q9A_IO_ABI; ops->fork = fork_process; ops->exit = exit_process; ops->cancel = cancel_reads; ops->dispatch = dispatch;ops->ready=remote_ready;ops->poll=remote_poll;ops->interrupt=remote_interrupt;ops->abandon=abandon_path;ops->diagnostic=diagnostic;ops->control=control;

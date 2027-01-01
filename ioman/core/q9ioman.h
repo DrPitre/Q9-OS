@@ -22,6 +22,12 @@
 
 typedef unsigned short Q9IOMAN_u16;
 typedef unsigned int Q9IOMAN_u32;
+#if defined(__LP64__)
+#include <stddef.h>
+typedef size_t Q9IOMAN_RegistrySize;
+#else
+typedef Q9IOMAN_u16 Q9IOMAN_RegistrySize;
+#endif
 
 // Result of every manager function.
 typedef enum {
@@ -109,14 +115,35 @@ typedef struct {
     Q9IOMAN_u16 state;
 } Q9IOMAN_BackendRegistration;
 
-// Manager state. The caller owns this block and the path table; nothing is allocated.
+// Manager state. The caller owns this block and the path table.
 typedef struct {
     Q9IOMAN_Path *paths;
     Q9IOMAN_u16 capacity;
     Q9IOMAN_BackendRegistration backends[Q9IOMAN_BACKEND_CAPACITY];
+#if defined(__LP64__)
+    Q9IOMAN_BackendRegistration *registry;
+    size_t registry_capacity;
+    void *(*registry_allocate)(size_t);
+    void (*registry_release)(void *, size_t);
+#endif
 } Q9IOMAN_Manager;
 
 Q9IOMAN_Status q9ioman_init(Q9IOMAN_Manager *manager, Q9IOMAN_Path *paths, Q9IOMAN_u16 capacity);
+#if defined(__LP64__)
+void q9ioman_enable_backend_growth(Q9IOMAN_Manager *, void *(*allocate)(size_t),
+                                  void (*release)(void *, size_t));
+static inline Q9IOMAN_RegistrySize q9ioman_backend_capacity(const Q9IOMAN_Manager *manager)
+{
+    return manager->registry_capacity;
+}
+static inline Q9IOMAN_BackendRegistration *q9ioman_backends(Q9IOMAN_Manager *manager)
+{
+    return manager->registry;
+}
+#else
+#define q9ioman_backend_capacity(manager) Q9IOMAN_BACKEND_CAPACITY
+#define q9ioman_backends(manager) ((manager)->backends)
+#endif
 Q9IOMAN_Status q9ioman_register_backend(Q9IOMAN_Manager *manager, const char *prefix,
                                         const Q9IOMAN_BackendOps *backend, void *context);
 Q9IOMAN_Status q9ioman_unregister_backend(Q9IOMAN_Manager *manager, const char *prefix);

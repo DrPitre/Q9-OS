@@ -105,8 +105,26 @@ static int operation(struct q9a_rfm_job *j)
     if(j->operation==Q9R_STATUS || j->operation==Q9R_SETSTAT) {
         /* IOMAN supplies the input size in value. Return zero on success. */
         j->value=0;
-        if((j->argument==Q9_SS_WIFI_CHUNK || j->argument==Q9_SS_WIFI_PROFILE) && !privileged(j))
+#ifdef Q9_NET_LINK_DIAGNOSTICS
+        if(j->argument==Q9_SS_LINK_DIAGNOSTICS && j->operation==Q9R_STATUS) {
+            if(!privileged(j)) return -Q9_ERR_PERMIT;
+            if(!j->data || j->data_size!=sizeof(struct q9_link_diagnostics)) return -Q9_ERR_PARAM;
+            int rc=q9a_driver_call(&link.dev,Q9D_CONTROL,(uintptr_t)j->data,j->data_size);
+            return rc?-Q9_ERR_NOTRDY:0;
+        }
+#endif
+        if((j->argument==Q9_SS_WIFI_CHUNK || j->argument==Q9_SS_WIFI_PROFILE ||
+            j->argument==Q9_SS_WIFI_RESET) && !privileged(j))
             return -Q9_ERR_PERMIT;
+        if(j->argument==Q9_SS_WIFI_RESET && j->operation==Q9R_SETSTAT) {
+            if(p->type || !j->data || j->data_size!=1 || *(const uint8_t *)j->data)
+                return -Q9_ERR_PARAM;
+            if(joining || owner || phase==Q9_PING_PENDING) return -Q9_ERR_EVBUSY;
+            if(q9a_driver_call(&link.dev,Q9D_WIFI_RESET,0,0)) return -Q9_ERR_NOTRDY;
+            online=0;
+            last_poll=0;
+            return 0;
+        }
         if(j->argument==Q9_SS_WIFI_CHUNK && j->operation==Q9R_SETSTAT) {
             if(joining) return -Q9_ERR_EVBUSY;
             if(!j->data || j->data_size!=sizeof(struct q9_wifi_chunk) || p->type || online)

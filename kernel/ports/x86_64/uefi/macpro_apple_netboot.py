@@ -4,13 +4,14 @@ import argparse
 from contextlib import contextmanager
 import errno
 import fcntl
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Interface
 import os
 from pathlib import Path
 import select
 import socket
 import struct
 import sys
+import time
 
 
 SERVER = "172.31.79.1"
@@ -49,21 +50,31 @@ def option(tag, data):
     return bytes((tag, len(data))) + data
 
 
-def dhcp_reply(packet):
+def dhcp_reply(packet, server=SERVER, lan=None):
     if len(packet) < 240 or packet[:3] != b"\x01\x01\x06" or packet[236:240] != COOKIE:
         return None
     mac = packet[28:34]
     if mac not in CLIENTS or any(packet[24:28]):
         return None
     fields = options(packet[240:])
-    server_ip = IPv4Address(SERVER).packed
-    client = CLIENTS[mac]
-    client_ip = IPv4Address(client).packed
+    server_ip = IPv4Address(server).packed
+    kind = fields.get(53)
+    if lan is None:
+        client = CLIENTS[mac]
+        client_ip = IPv4Address(client).packed
+    else:
+        # The LAN router owns address allocation. Only answer the Mac's BSDP
+        # DHCPINFORM once it has obtained an address on this interface.
+        assigned = IPv4Address(packet[12:16])
+        if kind != b"\x08" or assigned not in lan or assigned in (
+            lan.network_address, lan.broadcast_address, IPv4Address(server)
+        ):
+            return None
+        client, client_ip = str(assigned), assigned.packed
     dest = ("255.255.255.255", 68)
     lease = b"\0" * 4
     bootfile = b""
     selected = False
-    kind = fields.get(53)
     if not fields.get(60, b"").startswith(b"AAPLBSDPC"):
         return None
     if kind in (b"\x01", b"\x03"):
@@ -144,24 +155,28 @@ def tftp_transfer(stream, data, requested):
             except socket.timeout:
                 continue
             if reply == struct.pack("!HH", 4, block):
-                return
+                return True
             if len(reply) >= 4 and reply.startswith(b"\0\x05"):
                 code = struct.unpack_from("!H", reply, 2)[0]
                 message = reply[4:].split(b"\0", 1)[0].decode("ascii", errors="replace")
+                if code == 8 and block == 0 and not message and requested.get(b"tsize") == b"0":
+                    return False
                 raise OSError(f"TFTP error {code} at block {block}: {message!r}")
         raise TimeoutError(f"No acknowledgement for TFTP block {block}")
 
     if negotiated:
-        exchange(b"\0\x06" + b"\0".join(negotiated) + b"\0", 0)
+        if not exchange(b"\0\x06" + b"\0".join(negotiated) + b"\0", 0):
+            return False
     for index, offset in enumerate(range(0, len(data) + 1, blocksize), start=1):
         exchange(struct.pack("!HH", 3, index) + data[offset:offset + blocksize], index)
+    return True
 
 
-def ethernet_reply(payload, destination, mac):
+def ethernet_reply(payload, destination, mac, server=SERVER):
     address, port = destination
     udp = struct.pack("!HHHH", 67, port, 8 + len(payload), 0)
     header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp) + len(payload),
-                         0, 0, 64, 17, 0, IPv4Address(SERVER).packed, IPv4Address(address).packed)
+                         0, 0, 64, 17, 0, IPv4Address(server).packed, IPv4Address(address).packed)
     checksum = sum(struct.unpack("!10H", header))
     while checksum >> 16:
         checksum = (checksum & 0xffff) + (checksum >> 16)
@@ -172,7 +187,7 @@ def ethernet_reply(payload, destination, mac):
 
 
 @contextmanager
-def ethernet_writer():
+def ethernet_writer(interface=INTERFACE):
     # A socket scoped to en11 has no route to 255.255.255.255. Write the
     # DHCP frame through BPF, as bootpd does, without adding a host route.
     for index in range(256):
@@ -185,7 +200,7 @@ def ethernet_writer():
     else:
         raise OSError("No available BPF device")
     try:
-        fcntl.ioctl(fd, BIOCSETIF, struct.pack("16s16x", INTERFACE.encode()))
+        fcntl.ioctl(fd, BIOCSETIF, struct.pack("16s16x", interface.encode()))
         yield fd
     finally:
         os.close(fd)
@@ -202,52 +217,56 @@ def bound_socket(address, port, interface):
     return stream
 
 
-def serve(loader):
+def serve(loader, interface_name=INTERFACE, server=SERVER, lan=None):
     if sys.platform != "darwin":
         raise SystemExit("This server requires Darwin interface-scoped sockets")
-    interface = socket.if_nametoindex(INTERFACE)
-    selected_clients = set()
+    interface = socket.if_nametoindex(interface_name)
+    selected_clients = {}
     with bound_socket("0.0.0.0", 67, interface) as dhcp, \
-            bound_socket(SERVER, 69, interface) as tftp, ethernet_writer() as frames:
+            bound_socket(server, 69, interface) as tftp, ethernet_writer(interface_name) as frames:
         if os.geteuid() == 0 and "SUDO_UID" in os.environ:
             os.setgroups([])
             os.setgid(int(os.environ["SUDO_GID"]))
             os.setuid(int(os.environ["SUDO_UID"]))
-        print(f"Apple NetBoot ready on {INTERFACE} ({SERVER}). Waiting for the Mac Pro.")
+        mode = "Router DHCP" if lan else "Dedicated DHCP"
+        print(f"Apple NetBoot ready on {interface_name} ({server}). {mode}. Waiting for the Mac Pro.")
         while True:
             ready, _, _ = select.select((dhcp, tftp), [], [])
             for stream in ready:
                 payload, peer = stream.recvfrom(2048)
                 if stream is dhcp:
                     try:
-                        reply = dhcp_reply(payload)
+                        reply = dhcp_reply(payload, server, lan)
                     except ValueError:
                         continue
                     if reply is None:
                         continue
                     data, dest, client, label, selected = reply
                     try:
-                        frame = ethernet_reply(data, dest, payload[28:34])
+                        frame = ethernet_reply(data, dest, payload[28:34], server)
                         if os.write(frames, frame) != len(frame):
                             raise OSError("Short Ethernet write")
                     except OSError as error:
                         print(f"{label} for {client} failed: {error}")
                         continue
                     if selected:
-                        selected_clients.add(client)
+                        selected_clients[client] = time.monotonic() + 180
                     print(f"{label} for {payload[28:34].hex(':')} ({client})")
-                elif peer[0] in selected_clients:
+                elif selected_clients.get(peer[0], 0) > time.monotonic():
                     requested = tftp_request(payload)
                     if requested is None:
                         continue
                     print(f"TFTP read from {peer[0]} for {BOOTFILE.decode()}, options {requested!r}")
                     try:
-                        with bound_socket(SERVER, 0, interface) as transfer:
+                        with bound_socket(server, 0, interface) as transfer:
                             transfer.settimeout(2)
                             transfer.connect(peer)
                             data = loader.read_bytes()
-                            tftp_transfer(transfer, data, requested)
-                        print(f"Sent {len(data)} bytes to {peer[0]}")
+                            complete = tftp_transfer(transfer, data, requested)
+                        if complete:
+                            print(f"Sent {len(data)} bytes to {peer[0]}")
+                        else:
+                            print(f"Size negotiation ended at block zero for {peer[0]}. Waiting for the file read.")
                     except OSError as error:
                         print(f"TFTP transfer failed: {error}")
 
@@ -255,8 +274,12 @@ def serve(loader):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("loader", type=Path)
+    parser.add_argument("--interface", default=INTERFACE)
+    parser.add_argument("--lan", type=IPv4Interface, metavar="SERVER/PREFIX",
+                        help="Use the LAN router for DHCP and answer only BSDP")
     args = parser.parse_args()
     try:
-        serve(args.loader.resolve(strict=True))
+        serve(args.loader.resolve(strict=True), args.interface,
+              str(args.lan.ip) if args.lan else SERVER, args.lan.network if args.lan else None)
     except KeyboardInterrupt:
         pass

@@ -9,6 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "driver/usb/xhci/xhci.h"
+#include "include/q9driver.h"
 struct host {
  int qtest,qmp;unsigned char *ram;size_t cursor;uint32_t ms;uint64_t bar;
  struct { void *p;size_t n; } allocations[1024];unsigned int live;
@@ -70,14 +71,24 @@ int main(int argc,char **argv) {
  unsigned int keyboards=0;for(unsigned int i=0;i<Q9_USB_DEVICES;i++)keyboards+=bus->devices[i].keyboards;
  fprintf(stderr,"enumerated %u devices, %u keyboards, errors %u\n",devices(bus),keyboards,bus->errors);assert(keyboards==1);
  if(strstr(argv[4],"-storage")) {
-  /* A standalone drive should stay addressed but unconfigured. */
+  /* Storage and HID must share the controller with independent endpoints. */
   assert(devices(bus)==(strncmp(argv[4],"hub",3)==0?4U:3U));
   struct q9_usb_device *disk=&bus->devices[0];
   assert(disk->active && !disk->keyboards && !disk->mouse.endpoint && !disk->hub_ports);
   struct q9_usb_setup get_config={0x80,8,0,0,1};
   unsigned actual=0;uint8_t value=255;
   assert(!ops.control(ops.ctx,disk->handle,&get_config,&value,&actual));
-  assert(actual==1 && value==0);
+  assert(actual==1 && value!=0);
+  uint32_t generation=(uint32_t)q9_usb_storage(bus,Q9D_BLOCK_MEDIA,0,0);
+  assert(generation && disk->storage.generation==generation);
+  struct q9a_block_info info;
+  assert(!q9_usb_storage(bus,Q9D_BLOCK_INFO,(uintptr_t)&info,sizeof(info)));
+  assert(info.read_only && info.sector_size==512 && info.sectors==16384);
+  uint8_t sector[512];
+  memset(sector,0xff,sizeof(sector));
+  struct q9a_removable_read block={{0,sector},generation};
+  assert(!q9_usb_storage(bus,Q9D_BLOCK_READ,(uintptr_t)&block,sizeof(block)));
+  for(unsigned i=0;i<sizeof(sector);i++) assert(!sector[i]);
  }
  qmp(&host,"{\"execute\":\"send-key\",\"arguments\":{\"keys\":[{\"type\":\"qcode\",\"data\":\"a\"}],\"hold-time\":20}}");
  pump(&host,bus,50);assert(q9_usb_getchar(bus)=='a');assert(q9_usb_getchar(bus)==-1);
@@ -93,6 +104,7 @@ int main(int argc,char **argv) {
   qmp(&host,"{\"execute\":\"device_del\",\"arguments\":{\"id\":\"storage\"}}");
   pump(&host,bus,300);
   assert(!bus->devices[0].active && bus->mice==1 && !hc->broken);
+  assert(!q9_usb_storage(bus,Q9D_BLOCK_MEDIA,0,0));
  }
  qmp(&host,"{\"execute\":\"device_del\",\"arguments\":{\"id\":\"mouse\"}}");pump(&host,bus,300);
  assert(!bus->mice && q9_usb_mouse_event(bus)==0);

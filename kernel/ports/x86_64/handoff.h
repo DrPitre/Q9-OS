@@ -4,6 +4,7 @@
 /* Private Multiboot extension for EFI video and the optional SATA buffer. */
 #define PC_EFI_SHIM_MAGIC 0x33453951
 #define PC_EFI_DISK_FLAG 0x80000000
+#define PC_EFI_APPLE_VIDEO_FLAG 0x40000000
 #define PC_EFI_DISK_SLOT 64
 #define PC_EFI_VIDEO_SLOT 80
 #define PC_EFI_INFO 0x700000

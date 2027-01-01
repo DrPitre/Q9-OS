@@ -5,13 +5,13 @@
 #include "ff.h"
 #include "diskio.h"
 
-#define SECTORS (128u * 2048u)
+static LBA_t sectors = 128u * 2048u;
 static FILE *image;
 DSTATUS disk_initialize(BYTE n) { return n ? STA_NOINIT : 0; }
 DSTATUS disk_status(BYTE n) { return disk_initialize(n); }
 static int seek_sector(BYTE n, LBA_t lba, UINT count)
 {
-    return n || lba >= SECTORS || count > SECTORS-lba || fseek(image, lba*512L, SEEK_SET);
+    return n || lba >= sectors || count > sectors-lba || fseek(image, lba*512L, SEEK_SET);
 }
 DRESULT disk_read(BYTE n, BYTE *p, LBA_t lba, UINT count)
 {
@@ -26,7 +26,7 @@ DRESULT disk_ioctl(BYTE n, BYTE op, void *p)
     if (n) return RES_PARERR;
     switch (op) {
     case CTRL_SYNC: return fflush(image) ? RES_ERROR : RES_OK;
-    case GET_SECTOR_COUNT: *(LBA_t*)p=SECTORS; return RES_OK;
+    case GET_SECTOR_COUNT: *(LBA_t*)p=sectors; return RES_OK;
     case GET_BLOCK_SIZE: *(DWORD*)p=1; return RES_OK;
     default: return RES_PARERR;
     }
@@ -66,16 +66,26 @@ int main(int argc, char **argv)
     FATFS fs;
     BYTE work[8192];
     MKFS_PARM fmt={.fmt=FM_FAT32,.n_fat=2,.au_size=512};
-    if (argc<3 || !(image=fopen(argv[1],"w+bx"))) return 1;
-    if (fseek(image,SECTORS*512L-1,SEEK_SET) || fputc(0,image)==EOF) return 1;
+    int arg=1;
+    if (argc>3 && !strcmp(argv[1],"--sectors")) {
+        char *end;
+        unsigned long value=strtoul(argv[2],&end,10);
+        if (*end || value>UINT32_MAX || value<UINT32_C(0x420000)) return 1;
+        sectors=(LBA_t)value;
+        fmt.fmt|=FM_SFD;
+        fmt.au_size=32768;
+        arg=3;
+    }
+    if (argc<=arg || (arg==1 && argc<3) || !(image=fopen(argv[arg],"w+bx"))) return 1;
+    if (fseek(image,sectors*512L-1,SEEK_SET) || fputc(0,image)==EOF) return 1;
     CHECK(f_mkfs("",&fmt,work,sizeof work));
     for (int pass=0; pass<2; ++pass) {
         CHECK(f_mount(&fs,"",1));
-        if (fs.fs_type!=FS_FAT32 || !fs.volbase) return 1;
-        for (int i=2;i<argc;i++) transfer(argv[i],pass);
+        if (fs.fs_type!=FS_FAT32 || (arg==1 && !fs.volbase)) return 1;
+        for (int i=arg+1;i<argc;i++) transfer(argv[i],pass);
         CHECK(f_mount(NULL,"",0));
         if (fclose(image)) return 1;
-        if (!pass && !(image=fopen(argv[1],"rb"))) return 1;
+        if (!pass && !(image=fopen(argv[arg],"rb"))) return 1;
     }
     return 0;
 }

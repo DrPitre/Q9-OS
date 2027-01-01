@@ -39,25 +39,27 @@ int main(void) {
     struct state s={0};struct process_paths p={0};
     s.caller=&p;s.token=7;s.deps.allocate=allocate;s.deps.release=release;
     static unsigned char drive_state[2];
-    s.remote_count=2;
+    struct remote_device drives[2]={0};
+    struct remote_alias alias={0};
+    s.remotes=&drives[0];drives[0].next=&drives[1];s.aliases=&alias;
     for(unsigned int d=0;d<2;d++) {
-        struct remote_device *drive=&s.remotes[d];
-        drive->owner=&s;drive->attached=1;drive->manager_state=&drive_state[d];
+        struct remote_device *drive=&drives[d];
+        drive->owner=&s;drive->manager_state=&drive_state[d];
         drive->ops.submit=submit;drive->ops.cancel=cancel;
     }
-    strcpy(s.remotes[0].name,"/dd");strcpy(s.remotes[1].name,"/h0");
-    strcpy(s.aliases[0].name,"/h1");s.aliases[0].device=&s.remotes[0];
-    struct remote_device *r=&s.remotes[0];
+    strcpy(drives[0].name,"/dd");strcpy(drives[1].name,"/h0");
+    strcpy(alias.name,"/h1");alias.device=&drives[0];
+    struct remote_device *r=&drives[0];
     /* Names and aliases select the drive; requests carry the drive's own device name. */
     char own[256];
-    assert(remote_named(&s,"/h1/x")==r && remote_named(&s,"/dd")==r && remote_named(&s,"/h0/y")==&s.remotes[1]);
+    assert(remote_named(&s,"/h1/x")==r && remote_named(&s,"/dd")==r && remote_named(&s,"/h0/y")==&drives[1]);
     assert(!remote_named(&s,"/h2/x") && !remote_named(&s,"/h10"));
     assert(!drive_path(r,"/h1/CMDS/x",own) && !strcmp(own,"/dd/CMDS/x"));
     assert(!drive_path(r,"/h1",own) && !strcmp(own,"/dd"));
-    assert(remote_of(&s,&s.remotes[1].backend)==&s.remotes[1] && !remote_of(&s,&s.consoles[0].backend));
+    assert(remote_of(&s,&drives[1].backend)==&drives[1] && !remote_of(&s,&s.consoles[0].backend));
     /* A request goes to the state block of its own drive and is remembered with it. */
-    assert(remote_job(&s.remotes[1],Q9R_SEEK,3,0,0,0,0,0,0,0) && submitted_to==&drive_state[1]);
-    assert(p.pending_device==&s.remotes[1]);
+    assert(remote_job(&drives[1],Q9R_SEEK,3,0,0,0,0,0,0,0) && submitted_to==&drive_state[1]);
+    assert(p.pending_device==&drives[1]);
     assert(!remote_job(r,Q9R_SEEK,3,0,0,0,0,0,0,0) && s.error==-250);
     cancel_remote(&s,&p);assert(!live && !p.pending && !p.pending_device);
     unsigned char input[4096],output[4096];memset(input,0x5a,sizeof(input));s.buffer=input;
@@ -131,6 +133,6 @@ int main(void) {
 }
 ''')
 subprocess.run([os.environ.get('Q9A_HOST_CC','cc'),'-std=c11','-Wall','-Wextra','-Werror',
-               '-fsanitize=address,undefined','-g','-I'+str(root),'-I'+str(root.parents[1]/'native'),'-I'+str(root.parents[1]/'core'),'-I'+str(repo),str(source),
+               '-fsanitize=address,undefined','-g','-I'+str(root),'-I'+str(root.parents[1]/'native'),'-I'+str(root.parents[1]/'core'),'-I'+str(repo),'-I'+str(repo/'include'),str(source),
                str(repo/'ioman/core/q9ioman.c'),'-o',str(out/'check')],check=True)
 subprocess.run([str(out/'check')],check=True)

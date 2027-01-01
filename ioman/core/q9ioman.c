@@ -49,15 +49,15 @@ static Q9IOMAN_BackendRegistration *q9ioman_find_backend(Q9IOMAN_Manager *manage
     Q9IOMAN_BackendRegistration *backends;
     Q9IOMAN_BackendRegistration *entry;
     Q9IOMAN_BackendRegistration *selected = 0;
-    Q9IOMAN_u16 index;
+    Q9IOMAN_RegistrySize index;
     Q9IOMAN_u16 selected_length = 0;
     Q9IOMAN_u16 path_length;
 
     if (manager == 0 || manager->paths == 0 || path == 0)
         return 0;
     path_length = q9ioman_prefix_length(path);
-    backends = manager->backends;
-    for (index = 0; index < Q9IOMAN_BACKEND_CAPACITY; ++index) {
+    backends = q9ioman_backends(manager);
+    for (index = 0; index < q9ioman_backend_capacity(manager); ++index) {
         entry = &backends[index];
         if (entry->state == Q9IOMAN_BACKEND_USED) {
             Q9IOMAN_u16 length = q9ioman_prefix_length(entry->prefix);
@@ -124,6 +124,12 @@ Q9IOMAN_Status q9ioman_init(Q9IOMAN_Manager *manager, Q9IOMAN_Path *paths, Q9IOM
 
     manager->paths = paths;
     manager->capacity = capacity;
+#if defined(__LP64__)
+    manager->registry = manager->backends;
+    manager->registry_capacity = Q9IOMAN_BACKEND_CAPACITY;
+    manager->registry_allocate = 0;
+    manager->registry_release = 0;
+#endif
     for (index = 0; index < capacity; ++index) {
         path = &paths[index];
         path->state = Q9IOMAN_PATH_FREE;
@@ -144,6 +150,36 @@ Q9IOMAN_Status q9ioman_init(Q9IOMAN_Manager *manager, Q9IOMAN_Path *paths, Q9IOM
     }
     return Q9IOMAN_OK;
 }
+
+#if defined(__LP64__)
+void q9ioman_enable_backend_growth(Q9IOMAN_Manager *manager, void *(*allocate)(size_t),
+                                  void (*release)(void *, size_t))
+{
+    manager->registry_allocate = allocate;
+    manager->registry_release = release;
+}
+
+static Q9IOMAN_BackendRegistration *grow_backends(Q9IOMAN_Manager *manager)
+{
+    size_t count = manager->registry_capacity;
+    Q9IOMAN_BackendRegistration *old = manager->registry;
+    if (!manager->registry_allocate || !manager->registry_release ||
+        count > (size_t)-1 / sizeof(*old) / 2)
+        return 0;
+    Q9IOMAN_BackendRegistration *next = manager->registry_allocate(2 * count * sizeof(*next));
+    if (!next)
+        return 0;
+    for (size_t i = 0; i < count; ++i)
+        next[i] = old[i];
+    for (size_t i = count; i < 2 * count; ++i)
+        next[i] = (Q9IOMAN_BackendRegistration){0};
+    manager->registry = next;
+    manager->registry_capacity = 2 * count;
+    if (old != manager->backends)
+        manager->registry_release(old, count * sizeof(*old));
+    return &next[count];
+}
+#endif
 
 //-------------------------------------------------------------------------------------------------
 // Function:     q9ioman_prefix_length
@@ -201,14 +237,14 @@ Q9IOMAN_Status q9ioman_register_backend(Q9IOMAN_Manager *manager, const char *pr
     Q9IOMAN_BackendRegistration *backends;
     Q9IOMAN_BackendRegistration *entry;
     Q9IOMAN_BackendRegistration *free_entry = 0;
-    Q9IOMAN_u16 index;
+    Q9IOMAN_RegistrySize index;
     Q9IOMAN_u16 prefix_length = q9ioman_prefix_length(prefix);
 
     if (manager == 0 || manager->paths == 0 || prefix_length == 0 ||
         backend == 0 || backend->open == 0 || backend->close == 0)
         return Q9IOMAN_E_INVALID_ARGUMENT;
-    backends = manager->backends;
-    for (index = 0; index < Q9IOMAN_BACKEND_CAPACITY; ++index) {
+    backends = q9ioman_backends(manager);
+    for (index = 0; index < q9ioman_backend_capacity(manager); ++index) {
         entry = &backends[index];
         if (entry->state == Q9IOMAN_BACKEND_USED) {
             Q9IOMAN_u16 other_length = q9ioman_prefix_length(entry->prefix);
@@ -223,6 +259,10 @@ Q9IOMAN_Status q9ioman_register_backend(Q9IOMAN_Manager *manager, const char *pr
             free_entry = entry;
         }
     }
+#if defined(__LP64__)
+    if (free_entry == 0)
+        free_entry = grow_backends(manager);
+#endif
     if (free_entry == 0)
         return Q9IOMAN_E_REGISTRY_FULL;
     free_entry->prefix = prefix;
@@ -245,7 +285,7 @@ Q9IOMAN_Status q9ioman_unregister_backend(Q9IOMAN_Manager *manager, const char *
 {
     Q9IOMAN_BackendRegistration *backends;
     Q9IOMAN_BackendRegistration *entry = 0;
-    Q9IOMAN_u16 entry_index;
+    Q9IOMAN_RegistrySize entry_index;
     Q9IOMAN_u16 prefix_length = q9ioman_prefix_length(prefix);
     Q9IOMAN_Path *paths;
     Q9IOMAN_Path *path;
@@ -253,8 +293,8 @@ Q9IOMAN_Status q9ioman_unregister_backend(Q9IOMAN_Manager *manager, const char *
 
     if (manager == 0 || manager->paths == 0 || prefix_length == 0)
         return Q9IOMAN_E_INVALID_ARGUMENT;
-    backends = manager->backends;
-    for (entry_index = 0; entry_index < Q9IOMAN_BACKEND_CAPACITY; ++entry_index) {
+    backends = q9ioman_backends(manager);
+    for (entry_index = 0; entry_index < q9ioman_backend_capacity(manager); ++entry_index) {
         Q9IOMAN_u16 pos;
         entry = &backends[entry_index];
         if (entry->state != Q9IOMAN_BACKEND_USED)
@@ -265,7 +305,7 @@ Q9IOMAN_Status q9ioman_unregister_backend(Q9IOMAN_Manager *manager, const char *
         if (pos == prefix_length)
             break;
     }
-    if (entry_index == Q9IOMAN_BACKEND_CAPACITY)
+    if (entry_index == q9ioman_backend_capacity(manager))
         return Q9IOMAN_E_NOT_FOUND;
 
     paths = manager->paths;

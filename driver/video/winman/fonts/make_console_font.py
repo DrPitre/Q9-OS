@@ -4,6 +4,8 @@ Usage: python3 make_console_font.py path/to/font.ttf
        python3 make_console_font.py --refresh-extended
        python3 make_console_font.py --add-1080p path/to/font.ttf
        python3 make_console_font.py --add-4k path/to/font.ttf
+       python3 make_console_font.py --add-21x43 path/to/SourceCodePro-Medium.ttf
+       python3 make_console_font.py --add-13x21 path/to/SourceCodePro-Medium.ttf
 Set NITROS9_ROOT to the NitrOS-9 checkout for the extended WildBits glyphs.
 Sources under https://raw.githubusercontent.com/
   adobe-fonts/source-code-pro/release/TTF/SourceCodePro-Medium.ttf
@@ -101,28 +103,58 @@ def build(name, group, refresh=False, add_hd=False):
                             if glyph[y*8//height] & (128 >> (x*8//width))) for y in range(height))
             for bits in rows:
                 out += bits.to_bytes(stride, 'little')
-    if refresh and pos != len(old):
-        raise ValueError(path)
+    if old:
+        for slot, chunk, _ in font_slots(old):
+            if slot > len(sizes):
+                out += chunk
     path.write_bytes(out)
 
 
-def add_4k(name, group):
-    """Append the native UHD grid font, preserving all existing slots."""
-    path = Path(__file__).with_name(name + '.fnt')
-    old = path.read_bytes()
+def font_slots(data):
     pos = 0
-    previous = None
-    while pos < len(old):
-        header_size = 13 if old[pos + 1] == 0x6e else 11
-        slot = old[pos + 3]
-        length = int.from_bytes(old[pos + 9:pos + header_size], 'big')
+    while pos < len(data):
+        header_size = 13 if data[pos + 1] == 0x6e else 11
+        length = int.from_bytes(data[pos + 9:pos + header_size], 'big')
         end = pos + header_size + length
-        if slot == 5:
-            previous = old[pos + header_size:end]
-        if slot == 6:
-            old = old[:pos]
-            break
+        yield data[pos + 3], data[pos:end], data[pos + header_size:end]
         pos = end
+
+
+def write_slot(path, slots, slot, replacement):
+    chunks = {number: chunk for number, chunk, _ in slots}
+    chunks[slot] = replacement
+    path.write_bytes(b''.join(chunks[number] for number in sorted(chunks)))
+
+
+def add_native(path, name, group, slot, width, height, ppem, baseline):
+    if name != 'console':
+        raise ValueError('These slots are generated from Source Code Pro Medium')
+    face = ImageFont.truetype(str(path), ppem)
+    path = Path(__file__).with_name(name + '.fnt')
+    slots = list(font_slots(path.read_bytes()))
+    legacy = next(payload for slot, _, payload in slots if slot == 1)
+    stride = (width + 3) // 4
+    out = bytearray(load_header(group, slot, width, height, 256 * stride * height))
+    for code in range(256):
+        if 32 <= code <= 126:
+            image = Image.new('L', (width, height))
+            ImageDraw.Draw(image).text((0, baseline), chr(code), font=face, fill=255, anchor='ls')
+        for y in range(height):
+            if 32 <= code <= 126:
+                row = [min(3, (image.getpixel((x, y)) + 42) // 80) for x in range(width)]
+            else:
+                offset = (code * 16 + y * 16 // height) * 2
+                bits = int.from_bytes(legacy[offset:offset + 2], 'little')
+                row = [(bits >> (2 * (x * 8 // width))) & 3 for x in range(width)]
+            out += sum(value << (2 * x) for x, value in enumerate(row)).to_bytes(stride, 'little')
+    write_slot(path, slots, slot, out)
+
+
+def add_4k(name, group):
+    """Write the native UHD grid font, preserving all other slots."""
+    path = Path(__file__).with_name(name + '.fnt')
+    slots = list(font_slots(path.read_bytes()))
+    previous = next((payload for slot, _, payload in slots if slot == 5), None)
     if previous is None or len(previous) != 24 * 45 * 256 // 4:
         raise ValueError(f'Missing full glyph set in slot 5 of {path}')
     width, height = 30, 45
@@ -143,8 +175,16 @@ def add_4k(name, group):
             rows = old_rows()
         for bits in rows:
             out += bits.to_bytes(stride, 'little')
-    path.write_bytes(old + out)
+    write_slot(path, slots, 6, out)
 
+
+native_sizes = {'--add-21x43': (7, 21, 43, 35, 33),
+                '--add-13x21': (8, 13, 21, 20, 16)}
+if sys.argv[1] in native_sizes:
+    path = Path(sys.argv[-1])
+    name, group, _, _ = faces[sha256(path.read_bytes()).hexdigest()]
+    add_native(path, name, group, *native_sizes[sys.argv[1]])
+    sys.exit(0)
 
 if sys.argv[1] == '--add-4k':
     path = Path(sys.argv[-1])

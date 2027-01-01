@@ -7,14 +7,15 @@ import sys
 import zlib
 
 
-def bootstrap(out, internal=False, *, high_ram=False):
+def bootstrap(out, internal=False, *, high_ram=False, video_size=(1920, 1080)):
     source = Path(__file__).with_name('bios_usb.S')
     obj = out / 'bios_usb.o'
     helpers = []
     bios = out / 'bios_usb.bin'
     cc = [os.getenv('Q9X_CC', 'clang'), '--target=i386-unknown-none-elf', '-march=i386']
     if high_ram:
-        cc += ['-DQ9_PC_MAP_LIMIT=0x1000000000ULL', '-DQ9_PC_WIDESCREEN']
+        cc += ['-DQ9_PC_MAP_LIMIT=0x1000000000ULL',
+               '-DQ9_PC_VIDEO_WIDTH=%d' % video_size[0], '-DQ9_PC_VIDEO_HEIGHT=%d' % video_size[1]]
     if internal:
         cc.append('-DQ9_INTERNAL')
     subprocess.run(cc + ['-c', source, '-o', obj], check=True)

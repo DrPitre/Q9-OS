@@ -232,6 +232,10 @@ int test(void)
         if(dispatch(Q9A_I_OPEN,0,(void *)paths[i],0,3)!=i) return 18+i;
     }
     if(!frames || starts[0]!=2 || starts[1]!=2) return 24;
+    /* The maintenance-enabled console must leave unopened panes detached. */
+    event=WM_FIRST+3;io.poll(io_state);
+    event='u';io.poll(io_state);
+    if(dispatch(Q9A_I_READ,0,&c,1,0)!=1 || c!='u') return 95;
     if(dispatch(Q9A_I_GETSTT,0,0,0,Q9A_SS_WSIZE)!=((24<<16)|80) ||
        dispatch(Q9A_I_CREATE,0,"/w4",0x333,2)!=2 ||
        dispatch(Q9A_I_CLOSE,2,0,0,0) ||
@@ -278,6 +282,14 @@ int test(void)
        dispatch(Q9A_I_GETSTT,0,&gp,sizeof gp-1,Q9A_SS_GPLIST)!=-225 ||
        dispatch(Q9A_I_GETSTT,1,&gp,sizeof gp,Q9A_SS_GPLIST)!=-208 ||
        dispatch(Q9A_I_GETSTT,0,&mouse,sizeof mouse,Q9A_SS_MOUSE) || mouse.connected) return 42;
+    uint32_t canvas=~0u;
+    unsigned char wide[]={27,0x71,3}, text[]={27,0x71,0};
+    if(dispatch(Q9A_I_GETSTT,0,&canvas,sizeof canvas,Q9A_SS_CANVAS_SIZE) || canvas ||
+       dispatch(Q9A_I_WRITE,0,wide,sizeof wide,0)!=sizeof wide ||
+       dispatch(Q9A_I_GETSTT,0,&canvas,sizeof canvas,Q9A_SS_CANVAS_SIZE) ||
+       canvas!=((WM_WIDE_HEIGHT<<16)|WM_WIDE_WIDTH) ||
+       dispatch(Q9A_I_GETSTT,0,&mouse,sizeof mouse,Q9A_SS_MOUSE) ||
+       dispatch(Q9A_I_WRITE,0,text,sizeof text,0)!=sizeof text) return 87;
     event=WM_GRID;io.poll(io_state);
     if(dispatch(Q9A_I_GETSTT,5,0,0,Q9A_SS_WSIZE)!=((22<<16)|62)) return 25;
     event=WM_FIRST+3;io.poll(io_state);

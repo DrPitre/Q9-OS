@@ -8,6 +8,9 @@
  * A selected control key returns the text with that key at the cursor.
  * The caller can then replace the draft before continuing ReadLn. */
 #define Q9A_SS_PRELOAD 0x7325U
+/* Short records requested by the interactive shell for desktop shortcuts. */
+enum { Q9_SCF_FILES = 29, Q9_SCF_APPS = 30 };
+#define Q9_SCF_SHELL_BREAKS ((1U<<9)|(1U<<14)|(1U<<16)|(1U<<Q9_SCF_FILES)|(1U<<Q9_SCF_APPS))
 struct q9_scf_preset {
     uint32_t breaks;
     uint8_t length, cursor;
@@ -62,6 +65,7 @@ struct q9a_fd_info { uint32_t id; unsigned char fd[256]; };
 #define Q9A_SS_GPLIST 0x4750U
 #define Q9A_SS_MOUSE 0x4d53U
 #define Q9A_SS_CANVAS_MOUSE 0x4d43U
+#define Q9A_SS_CANVAS_SIZE 0x435aU /* uint32_t, width in low word and height in high word */
 #define Q9A_SS_CANVAS_TEXT 0x4d54U /* uint32_t, 1 when native canvas text is supported */
 struct q9a_canvas_mouse {
     uint32_t inside, x, y, buttons, sequence, press_x, press_y;
@@ -81,6 +85,9 @@ struct q9a_gp_list {
 struct q9a_mouse_state {
     uint32_t connected, x, y, buttons, wheel, window;
 };
+/* Framebuffer and character-cell dimensions, in physical pixels. */
+#define Q9A_SS_DISPLAY_INFO 0x7326U
+struct q9a_display_info { uint32_t width, height, cell_width, cell_height; };
 #define Q9A_SS_WSIZE 0x5749U /* columns in low half, rows in high half */
 /* GetStt on an open directory, output char[256] including terminator. */
 #define Q9A_SS_DIRPATH 0x5144U

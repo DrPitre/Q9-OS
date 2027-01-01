@@ -76,9 +76,9 @@ enum command { READ, IDENTIFY, WRITE, FLUSH
     , BOOT_SWITCH
 #endif
 };
-static int transfer(struct ahci *d, enum command op, uint64_t lba)
+static int transfer_sectors(struct ahci *d, enum command op, uint64_t lba, unsigned count)
 {
-    unsigned p = port(d), n = op == IDENTIFY ? 512 : op == FLUSH ? 0 : d->media.sector_size;
+    unsigned p = port(d), n = op == IDENTIFY ? 512 : op == FLUSH ? 0 : d->media.sector_size * count;
     if (op == WRITE && (!d->extended || lba < d->slice.start ||
         lba-d->slice.start >= d->slice.count || lba >= d->media.sectors)) return AHCI_FAILED;
 #ifdef Q9_INSTALL_MEDIA
@@ -104,7 +104,7 @@ static int transfer(struct ahci *d, enum command op, uint64_t lba)
         fis[7] = 0x40;
         if (d->extended) store(fis+8, lba>>24, 3);
         else fis[7] |= (uint8_t)(lba>>24);
-        fis[12] = 1;
+        fis[12] = (uint8_t)count;
     }
     if (n) {
         store(fis+128, d->host.bus+DATA, 8);
@@ -122,6 +122,41 @@ static int transfer(struct ahci *d, enum command op, uint64_t lba)
         d->host.delay_us(d->host.context, 10);
     }
     return AHCI_FAILED;
+}
+
+static int transfer(struct ahci *d, enum command op, uint64_t lba)
+{
+    return transfer_sectors(d, op, lba, 1);
+}
+
+#ifdef Q9_AHCI_EFI_INSTALL
+/* Available only in the serial-bound EFI installer. Eight sectors fit the DMA buffer. */
+int ahci_install_io(struct ahci *d, uint64_t lba, unsigned count, uint8_t *buffer, int write)
+{
+    if (!d->ready || !d->extended || d->media.sector_size != 512) return -1;
+    if (!count) return transfer(d, FLUSH, 0);
+    if (!buffer || count > 8 || lba >= d->media.sectors || count > d->media.sectors-lba)
+        return -1;
+    if (write) {
+        d->slice.start = 0;
+        d->slice.count = d->media.sectors;
+        for (unsigned i = 0; i < count*512; ++i) d->host.memory[DATA+i] = buffer[i];
+    }
+    int result = transfer_sectors(d, write ? WRITE : READ, lba, count);
+    d->slice.count = 0;
+    if (!result && !write)
+        for (unsigned i = 0; i < count*512; ++i) buffer[i] = d->host.memory[DATA+i];
+    return result;
+}
+#endif
+
+void ahci_serial(const struct ahci *d,char serial[20])
+{
+    const uint8_t *id=d->host.memory+DATA;
+    for (unsigned i=0;i<20;i++) {
+        unsigned c=id[20+(i^1)];
+        serial[i]=c>=32 && c<127?(char)c:' ';
+    }
 }
 
 static int identify(struct ahci *d)

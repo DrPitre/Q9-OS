@@ -49,11 +49,18 @@ chain file:/EFI/BOOT/q9-local.efi || shell
                                  "EFI/BOOT/q9-local.efi": ia32_image(recovery)}, disk_bytes)
 
 
-def publish(output):
+def publish(output, control_key=None, control_host=None, control_guest=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="q9-publish-", dir=output.parent) as tmp:
         build = Path(tmp)
-        env = dict(os.environ, Q9_X64_MACPRO11="1", Q9_X64_DISK="0", Q9_X64_SSH="0")
+        env = dict(os.environ, Q9_X64_MACPRO11="1", Q9_X64_DISK="0")
+        env.setdefault("Q9_X64_SSH", "0")
+        if control_key:
+            env.update(Q9_REMOTE_CONTROL_KEY=str(control_key), Q9_REMOTE_CONTROL_HOST=str(control_host),
+                       Q9_REMOTE_CONTROL_GUEST=str(control_guest))
+        else:
+            env.pop("Q9_REMOTE_CONTROL_KEY", None)
+            env.pop("Q9_MACPRO_CONTROL_KEY", None)
         subprocess.run(["sh", PORT_DIR / "build.sh", build], env=env, check=True)
         subprocess.run(["sh", PORT_DIR / "uefi/build.sh", build, "ia32"], check=True)
         loader = build / "q9ia32.efi"

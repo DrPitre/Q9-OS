@@ -3,9 +3,6 @@
 #define Q9A_IO_H
 #include "../../include/q9scf_native.h"
 #include "rfm.h"
-/* Remote drives (RFM/DHF descriptors) IOMan can attach at the same time; the kernel provides
-   one manager and one transport state block per drive. */
-#define Q9A_REMOTE_DEVICES 4U
 struct q9a_module_view { const uint8_t *image; size_t size; uint32_t entry, name; };
 struct q9a_io_dependencies {
     /* System arena callbacks: allocate returns zeroed storage, release uses requested size. */
@@ -21,13 +18,6 @@ struct q9a_io_dependencies {
     size_t driver_size;
     void *console_state;
     struct q9a_file_ops console;
-    /* remote_count blocks of remote_size (manager) and transport_size (driver) bytes each,
-       one pair per remote drive; 0 counts as one block. */
-    void *remote_state;
-    size_t remote_size;
-    void *transport_state;
-    size_t transport_size;
-    uint32_t remote_count;
     /* Generic private-state module instantiation; IOMan owns device policy. */
     int (*instantiate)(void *,const struct q9a_module_view *,uint64_t,struct q9a_native_allocation *);
     struct q9a_driver_services services;

@@ -85,6 +85,9 @@ int32_t q9_perr(uint32_t path, uint32_t error);
 int32_t q9_writln(uint32_t path, const void *buf, uint32_t count);
 int32_t q9_seek(uint32_t path, uint32_t pos);
 int32_t q9_chgdir(const char *name, uint16_t mode);
+#if UINTPTR_MAX > 0xFFFFFFFFu
+int32_t q9_alias_native(const char *name, const char *target);
+#endif
 int32_t q9_makdir(const char *name, uint16_t mode, uint32_t perm);
 int32_t q9_delete(const char *name, uint16_t mode);
 int32_t q9_getstat(uint32_t path, uint16_t code, void *param);

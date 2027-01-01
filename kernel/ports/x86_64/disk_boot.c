@@ -48,7 +48,8 @@ int select_disk_stream(uint32_t *module, void *buffer, int efi)
     if(size) {
         module[0]=(uintptr_t)buffer;
         module[1]=module[0]+size;
-        if (backup || Q9_BOOT_DEBUG) boot_report(backup?"Q9Boot: Q9X64/q9boot.old\r\n":"Q9Boot: Q9X64/q9boot\r\n");
+        if (backup || Q9_BOOT_DEBUG) boot_report(backup?"Q9Boot: " Q9_BOOT_DIRECTORY Q9_BOOT_BACKUP "\r\n":
+                                      "Q9Boot: " Q9_BOOT_DIRECTORY Q9_BOOT_PRIMARY "\r\n");
     } else boot_report("Q9Boot: embedded x86-64 recovery\r\n");
     return 1;
 }

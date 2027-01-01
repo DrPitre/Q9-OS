@@ -5,9 +5,11 @@
 #define Q9A_COMMAND (-32)
 #include "../native/command.c"
 static uint8_t disk[Q9_PROFILE_SIZE],record[Q9_PROFILE_SIZE];
-static unsigned waits;
+static unsigned waits,resets;
 static unsigned remaining,offset,file_size;
 static int exists,fail,corrupt,writes,joined,verified;
+static unsigned watch,probes,info_queries;
+static struct q9_net_job request;
 int32_t q9_open(const char *name,uint16_t mode)
 {
     assert(mode==Q9_READ);
@@ -26,6 +28,20 @@ int32_t q9_create(const char *name,uint16_t mode,uint32_t perm)
 }
 int32_t q9_read(uint32_t fd,void *buf,uint32_t len)
 {
+    if(fd==4) {
+        assert(watch && len==sizeof request);
+        struct q9_net_job reply=request;
+        if(reply.op==Q9_GATEWAY) {
+            reply.owner=watch==1 && !probes ? Q9_PING_DONE : Q9_PING_TIMEOUT;
+            probes++;
+        } else {
+            assert(reply.op==NET_IFINFO);
+            reply.owner=Q9_PING_DONE;
+            info_queries++;
+        }
+        memcpy(buf,&reply,len);
+        return len;
+    }
     if(fd==7) {
         assert(len && len<=remaining);
         memset(buf,1,len);
@@ -39,12 +55,17 @@ int32_t q9_read(uint32_t fd,void *buf,uint32_t len)
 }
 int32_t q9_write(uint32_t fd,const void *buf,uint32_t len)
 {
+    if(fd==4) {
+        assert(watch && len==sizeof request);
+        memcpy(&request,buf,len);
+        return len;
+    }
     assert(fd==6 && len==sizeof disk);
     memcpy(disk,buf,len);
     writes++;exists=1;
     return len;
 }
-int32_t q9_close(uint32_t fd) {assert(fd==5 || fd==6 || (fd==7 && !remaining));return 0;}
+int32_t q9_close(uint32_t fd) {assert((watch && !fd) || fd==5 || fd==6 || (fd==7 && !remaining));return 0;}
 int32_t q9_power(uint32_t op) { assert(op==7);return 0; }
 int32_t q9_getstat(uint32_t fd,uint16_t code,void *buf)
 {
@@ -56,6 +77,12 @@ int32_t q9_getstat(uint32_t fd,uint16_t code,void *buf)
 }
 int32_t q9_setstat(uint32_t fd,uint16_t code,const void *buf)
 {
+    if(fd==4 && code==Q9_SS_WIFI_RESET) {
+        assert(!*(const uint8_t *)buf);
+        resets++;
+        offset=0;
+        return 0;
+    }
     if(fd==4 && code==Q9_SS_WIFI_CHUNK) {
         const struct q9_wifi_chunk *c=buf;
         assert(c->offset==offset && c->length && c->length<=sizeof c->bytes);
@@ -71,9 +98,17 @@ int32_t q9_setstat(uint32_t fd,uint16_t code,const void *buf)
 }
 void q9_putln(uint32_t fd,const char *text)
 {
-    assert(fd==1 && strstr(text,"verified"));verified++;
+    assert(fd==1);
+    if(watch) assert(!strcmp(text,"Wi-Fi: reconnecting"));
+    else { assert(strstr(text,"verified"));verified++; }
 }
-int32_t q9_sleep(uint32_t ticks) { assert(ticks==2);waits++;return 0; }
+int32_t q9_sleep(uint32_t ticks)
+{
+    if(watch && ticks==1000) return probes>=4 ? -1 : 0;
+    assert(ticks==2);
+    waits++;
+    return 0;
+}
 void q9_puts(uint32_t fd,const char *s) {(void)fd;(void)s;}
 void q9_putu32(uint32_t fd,uint32_t value) {(void)fd;(void)value;}
 int main(void)
@@ -87,6 +122,14 @@ int main(void)
     assert(!wifi_join(4,0,0) && joined==1 && writes==1);
     assert(!wifi_join(4,0,1) && joined==2 && writes==1);
     assert(waits==5);
+    assert(!run(4,"reset",5) && resets==1);
+    offset=0;
+    watch=1;
+    assert(!wifi_watch(4) && probes==4 && !info_queries && resets==2 && joined==4);
+    offset=probes=0;
+    watch=2;
+    assert(!wifi_watch(4) && probes==4 && info_queries==4 && resets==2 && joined==5);
+    watch=0;
     assert(offset==Q9_43456_FW_SIZE+Q9_43456_NV_SIZE+Q9_43456_CLM_SIZE);
     exists=0;
     assert(wifi_join(4,0,1)==-Q9_ERR_PNNF);

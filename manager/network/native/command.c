@@ -1,6 +1,5 @@
 #include "q9help.h"
-#include "q9query_wait.h"
-#include "../common/socket.h"
+#include "query.h"
 #include "q9socket.h"
 #include "q9io_abi.h"
 #include "q9wifi_profile.h"
@@ -81,6 +80,45 @@ done:
     return rc;
 }
 
+static int wifi_reset(int fd)
+{
+    const uint8_t request=0;
+    return q9_setstat(fd,Q9_SS_WIFI_RESET,&request);
+}
+
+static int wifi_watch(int fd)
+{
+    uint8_t profile[Q9_PROFILE_SIZE+1]={0};
+    int rc=read_profile(profile);
+    q9_clear_private(profile,sizeof profile);
+    if(rc) return rc;
+    /* The monitor has no console input and must not keep startup open. */
+    q9_close(0);
+    (void)wifi_join(fd,0,1);
+    unsigned gateway_seen=0,misses=0;
+    do {
+        struct q9_net_job ping={.op=Q9_GATEWAY};
+        rc=native_net_query(fd,&ping);
+        if(!rc) {
+            gateway_seen=1;
+            misses=0;
+        } else if(rc!=Q9_ERR_EVBUSY) {
+            /* Only use ICMP as a failure signal after this network has
+             * answered once. A lost address can always be recovered. */
+            struct q9_net_job info={.op=NET_IFINFO};
+            if(gateway_seen || native_net_query(fd,&info)==Q9_ERR_NOTRDY) {
+                if(misses<3) ++misses;
+                if(misses==3 && !wifi_reset(fd)) {
+                    q9_putln(1,"Wi-Fi: reconnecting");
+                    (void)wifi_join(fd,0,1);
+                    gateway_seen=misses=0;
+                }
+            } else misses=0;
+        }
+    } while(q9_sleep(1000)>=0);
+    return 0;
+}
+
 /* Exercise the public socket path. Only the HTTP status prefix is inspected. */
 static int check_http(int fd,uint32_t address,const char *host,unsigned n)
 {
@@ -123,23 +161,21 @@ static int check_http(int fd,uint32_t address,const char *host,unsigned n)
     }
     return Q9_ERR_NOTRDY;
 }
-static int query(int fd,struct q9_net_job *j)
-{
-    int n=q9_write(fd,j,sizeof *j);
-    if(n!=sizeof *j) return n<0?-n:Q9_ERR_NOTRDY;
-    for(unsigned i=0;;i++) {
-        n=q9_read(fd,j,sizeof *j);
-        if(n!=sizeof *j) return n<0?-n:Q9_ERR_NOTRDY;
-        if(j->owner==Q9_PING_DONE) return 0;
-        if(!q9_query_wait(j->owner,i)) break;
-    }
-    return Q9_ERR_NOTRDY;
-}
 static int run(int fd,const char *args,unsigned n)
 {
     struct q9_net_job j={0};
     while(n && (!args[n-1] || args[n-1]==13 || args[n-1]==' ')) n--;
     int automatic=0;
+    if(Q9A_COMMAND==-32 && n==5 && args[0]=='w' && args[1]=='a' && args[2]=='t' &&
+       args[3]=='c' && args[4]=='h') {
+        int rc=wifi_watch(fd);
+        return rc<0 ? -rc : rc;
+    }
+    if(Q9A_COMMAND==-32 && n==5 && args[0]=='r' && args[1]=='e' && args[2]=='s' &&
+       args[3]=='e' && args[4]=='t') {
+        int rc=wifi_reset(fd);
+        return rc<0 ? -rc : rc;
+    }
     if(Q9A_COMMAND==-31 || Q9A_COMMAND==-32) {
         automatic=Q9A_COMMAND==-32 && n==4 && args[0]=='a' && args[1]=='u' &&
                       args[2]=='t' && args[3]=='o';
@@ -152,7 +188,7 @@ static int run(int fd,const char *args,unsigned n)
     if(Q9A_COMMAND==-34) {
         if(n==2 && args[0]=='-' && args[1]=='i') {
             j.op=NET_IFINFO;
-            int rc=query(fd,&j);
+            int rc=native_net_query(fd,&j);
             if(rc) return rc;
             const struct q9_socket_info *s=(void *)j.bytes;
             q9_puts(1,"IPv4 ");
@@ -165,7 +201,7 @@ static int run(int fd,const char *args,unsigned n)
         }
         if(n && (n!=2 || args[0]!='-' || args[1]!='s')) return Q9_ERR_PARAM;
         j.op=NET_STATS;
-        int rc=query(fd,&j);
+        int rc=native_net_query(fd,&j);
         if(rc) return rc;
         const struct q9_socket_stats *s=(void *)j.bytes;
         q9_puts(1,"Frames RX ");q9_putu32(1,q9_be_get(s->rx,4));
@@ -178,7 +214,7 @@ static int run(int fd,const char *args,unsigned n)
         if(n>253) return Q9_ERR_PARAM;
         j.op=Q9_RESOLVE;j.length=n;
         for(unsigned i=0;i<n;i++) j.bytes[i]=args[i];
-        int rc=query(fd,&j);
+        int rc=native_net_query(fd,&j);
         if(rc) { q9_putln(2,"Host lookup failed");return rc; }
         if(Q9A_COMMAND==-35) { q9_putln(1,"DNS lookup succeeded");return 0; }
         if(Q9A_COMMAND==-39) {
@@ -192,7 +228,7 @@ static int run(int fd,const char *args,unsigned n)
         j.op=Q9_ECHO_HOST;
     } else if(Q9A_COMMAND==-35 || Q9A_COMMAND==-39) return Q9_ERR_PARAM;
     else j.op=Q9_GATEWAY;
-    int rc=query(fd,&j);
+    int rc=native_net_query(fd,&j);
     if(rc) { q9_putln(2,"Network unavailable or echo timed out");return rc; }
     if(automatic) return 0;
     if(Q9A_COMMAND==-32) q9_putln(1,"DHCP ACK, netip ready");
@@ -205,7 +241,7 @@ int32_t q9_main_native(const char *args,uint32_t n)
 #if Q9A_COMMAND == -31
         q9_putln(1,"Usage: wifiprobe\rPurpose: Probe the Wi-Fi radio.");
 #elif Q9A_COMMAND == -32
-        q9_putln(1,"Usage: wifijoin [save|auto]\rPurpose: Join Wi-Fi using local or saved credentials.");
+        q9_putln(1,"Usage: wifijoin [save|auto|watch|reset]\rPurpose: Join saved Wi-Fi, monitor it, or reset the radio.");
 #elif Q9A_COMMAND == -33
         q9_putln(1,"Usage: ping [host]\rPurpose: Check reachability. Defaults to the gateway.");
 #elif Q9A_COMMAND == -34

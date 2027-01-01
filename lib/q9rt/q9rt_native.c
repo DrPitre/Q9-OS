@@ -3,6 +3,7 @@
 #include <programs/user.h>
 #include "q9scf_options.h"
 #include "q9rt.h"
+#include "../../include/q9io_abi.h"
 #include "perr.h"
 #include "q9sock.h"
 #include "q9wifi_profile.h"
@@ -13,6 +14,7 @@ static unsigned status_size(unsigned code)
     if(code==Q9A_SS_BLOCK_REPORT) return sizeof(struct q9_block_report);
     if(code==Q9A_SS_PATHOPT) return sizeof(struct q9a_scf_path_options);
     if(code==Q9_SS_WIFI_CHUNK) return sizeof(struct q9_wifi_chunk);
+    if(code==Q9_SS_WIFI_RESET) return 1;
     if(code==Q9A_SS_RENAME) return sizeof(struct q9a_rename);
     return code==Q9_SS_WIFI_PROFILE?Q9_PROFILE_SIZE:q9_sock_size(code);
 }
@@ -30,7 +32,10 @@ int32_t q9_dup(uint32_t path)
 int32_t q9_read(uint32_t path, void *buffer, uint32_t count)
 { return (int32_t)call3(Q9A_I_READ,path,(uintptr_t)buffer,count).value; }
 static void prompt_intercept(uint32_t code, uint32_t pending)
-{ (void)code; (void)pending; }
+{
+    (void)pending;
+    if (code == Q9A_S_QUIT) q9_exit(code);
+}
 
 static void prompt_handler(int enable)
 { intercept(enable ? prompt_intercept : 0); }
@@ -101,6 +106,9 @@ int32_t q9_chgdir(const char *name, uint16_t mode)
 { return (int32_t)call(Q9A_I_CHDIR,(uintptr_t)name,mode).value; }
 int32_t q9_delete(const char *name, uint16_t mode)
 { return (int32_t)call(Q9A_I_DELETE,(uintptr_t)name,mode).value; }
+int32_t q9_alias_native(const char *name,const char *target)
+{ return (int32_t)call(Q9A_ALIAS,(uintptr_t)name,(uintptr_t)target).value; }
+
 int32_t q9_makdir(const char *name, uint16_t mode, uint32_t perm)
 { return (int32_t)call4(Q9A_I_MAKDIR,(uintptr_t)name,mode,perm,0).value; }
 int32_t q9_getopt(uint32_t path, char *buffer)

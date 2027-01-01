@@ -58,8 +58,8 @@ void video_init(void)
     struct pc_video *v = PC_VIDEO;
     v->magic = 0;
     if (video_request != PC_VIDEO_MAGIC || !vbe_list()) return;
-#ifdef Q9_PC_WIDESCREEN
-    if (select_mode(v, 1920, 1080)) return;
+#ifdef Q9_PC_VIDEO_WIDTH
+    if (select_mode(v, Q9_PC_VIDEO_WIDTH, Q9_PC_VIDEO_HEIGHT)) return;
 #endif
     (void)select_mode(v, 1024, 768);
 }

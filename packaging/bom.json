@@ -27,7 +27,7 @@
       "abi": "native", "media": "SD", "startup": "startup",
       "core": ["platform", "tkbcm", "init", "ioman", "fatfm", "sdpi", "$disk", "scf", "vidpi", "winman", "usbhost", "usbdev", "maintpi", "scpicns", "$term", "$serial", "@pipe", "sysgo"],
       "boot": ["@core", "$network"],
-      "modules": ["$windows", "w"],
+      "modules": ["$windows", "w", "u0"],
       "commands": ["$pi_programs", "$tools", "$shared", "$graphics"],
       "desktop": true, "network": "optional", "loader": "q9pi400.img"
     },
@@ -61,17 +61,17 @@
       "utilities": ["mfree", "mdir", "dir", "list", "del"],
       "clients": ["ping", "netstat", "dnslookup", "tcpcheck"],
       "boot": ["@core", "q9sh", "window", "reboot", "@utilities", "$exec_tools", "e1000", "netip", "net", "sock", "@clients", "$ssh_modules"],
-      "commands": [], "bootfile": null, "resources": ["q964bios.sys", "q964ram.sys"],
+      "commands": ["sntp"], "bootfile": null, "resources": ["q964bios.sys", "q964ram.sys"],
       "live_exclude": ["q964bios.sys", "q964ram.sys"], "live_include": ["q9boot"]
     },
     "x86-64-disk": {
       "abi": "native", "media": "BIOS FAT32", "startup": "startup", "resources": ["SYS/q9ready"],
       "optional_commands": ["@ssh"],
       "boot": ["platform", "tkpc", "rtcpc", "ioman", "scf", "sc16550", "t0", "rbahci", "fatfm", "dd", "winman", "pcvideo", "usbpc", "scpc", "term", "init", "sysgo", "sctty"],
-      "modules": ["$windows", "w", "@audio", "e1000", "netip", "net", "sock", "$extra"],
+      "modules": ["$windows", "w", "@audio", "e1000", "netip", "net", "sock", "u0", "$extra"],
       "defaults": {"sound":"sndhda"},
       "security": ["rawfm", "pkdvr", "pcrng", "pty", "rng", "tty0", "tty1"],
-      "commands": ["$tools", "q9sh", "merge", "reboot", "$graphics", "ping", "netstat", "dnslookup", "tcpcheck"],
+      "commands": ["$tools", "q9sh", "merge", "reboot", "$graphics", "ping", "netstat", "dnslookup", "tcpcheck", "sntp"],
       "desktop": true
     },
     "x86-ide": {

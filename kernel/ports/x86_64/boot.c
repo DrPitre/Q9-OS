@@ -71,7 +71,7 @@ static int probe(uintptr_t top)
 #ifndef Q9A_TEST
 extern uint64_t dirs[];
 /* This port enters on one CPU with an identity map and no firmware page
- * tables. Map only complete large pages inside the verified GOP aperture. */
+ * tables. Map only complete large pages inside the verified EFI aperture. */
 static void framebuffer_write_combine(const struct pc_video *video)
 {
     const uint64_t page = 0x200000;
@@ -126,7 +126,9 @@ void pc_boot(const uint32_t *mb)
     env.loader_start=(uintptr_t)__loader;
     env.loader_end=(uintptr_t)__loader_end;
     env.module_start=0x200000;
-    env.module_size=0x100000;
+    /* Module headers are page-aligned when unpacked. Use the region
+     * between the shim and the kernel for the placement pool. */
+    env.module_size=0x200000;
     uintptr_t floor=(uintptr_t)__stack_top;
 #ifndef Q9A_TEST
     if(!(mb[0]&8) || mb[5]!=1) goto fail;
@@ -166,7 +168,7 @@ void pc_boot(const uint32_t *mb)
     }
 #ifndef Q9A_TEST
     if ((mb[0] & PC_EFI_DISK_FLAG) && PC_X64_VIDEO->magic == PC_VIDEO_MAGIC &&
-        PC_X64_VIDEO->width == 3840)
+        (PC_X64_VIDEO->width == 3840 || (mb[0] & PC_EFI_APPLE_VIDEO_FLAG)))
         framebuffer_write_combine(PC_X64_VIDEO);
 #endif
     info.early_put=console;

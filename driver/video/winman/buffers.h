@@ -139,9 +139,13 @@ static void begin_load(unsigned id, const uint8_t *a, int extended)
     struct transfer *t = &transfers[id];
     *t = (struct transfer){n, 0, 0};
     struct buffer *old = lookup(key);
-    if (a[0] == 255 || !n || (old && n > old->capacity))
+    int backdrop = a[2] == 0x89;
+    if (a[0] == 255 || !n || (old && n > old->capacity && !(backdrop && old->format == 0x89)))
         return;
-    if (a[2] == 8 || a[2] == 0x88) {
+    if (backdrop) {
+        if (!w || !h || w > 2048 || h > 2048 || w*h > 1920u*1080u || n != 3*w*h)
+            return;
+    } else if (a[2] == 8 || a[2] == 0x88) {
         /* Type 8 pads odd-width rows to a byte. Native indices take one byte. */
         unsigned stride = a[2] == 8 ? (w+1)/2 : w;
         if (!w || !h || n != stride*h) return;
@@ -155,14 +159,15 @@ static void begin_load(unsigned id, const uint8_t *a, int extended)
     } else if (a[2] == 0x85) {
         unsigned size = h * ((w + 3) / 4);
         if (!((w == 8 && h == 16) || ((w == 12 || w == 24) && h == 32) ||
-              (w == 15 && h == 22) || ((w == 24 || w == 30) && h == 45)) ||
+              (w == 15 && h == 22) || (w == 21 && h == 43) || (w == 13 && h == 21) ||
+              ((w == 24 || w == 30) && h == 45)) ||
             (n != 95 * size && n != 256 * size))
             return;
     } else {
         return;
     }
     /* Reuse a reserved but empty buffer. Stage replacements separately. */
-    struct buffer *b = old && !old->format ? old : reserve(key, old ? old->capacity : n);
+    struct buffer *b = old && !old->format ? old : reserve(key, old && !backdrop ? old->capacity : n);
     if (b) {
         b->version = 0;
         b->width = w;
@@ -197,7 +202,9 @@ static struct wm_font_view font_view(unsigned key)
     /* Slot zero follows the grid within the selected family. */
     if (!(key & 255)) {
         unsigned group = key ? key : 0xc800;
-        unsigned hd = cw == 15 && ch == 22 ? 4 :
+        /* In 40-column mode each source pixel is copied to two columns. */
+        unsigned hd = cw == 13 && ch == 21 ? 8 : (cw == 21 || cw == 42) && ch == 43 ? 7 :
+                      cw == 15 && ch == 22 ? 4 :
                       (cw == 24 || cw == 30 || cw == 48) && ch == 45 ? 5 : 0;
         struct buffer *uhd = cw == 30 && ch == 45 ? lookup(group + 6) : 0;
         if (uhd && uhd->format == 0x85) hd = 6;

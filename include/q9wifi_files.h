@@ -2,6 +2,7 @@
 #include <stdint.h>
 /* One ordered upload per device. Board drivers own the firmware layout. */
 #define Q9_SS_WIFI_CHUNK 0x7311U
+#define Q9_SS_WIFI_RESET 0x7312U /* SetStat with a zero byte. */
 struct q9_wifi_chunk { uint32_t offset,length; uint8_t bytes[504]; };
 #define Q9_43456_BASE "SYS/WIFI/brcmfmac43456-sdio."
 #define Q9_43456_FW Q9_43456_BASE "bin"

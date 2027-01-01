@@ -5,7 +5,12 @@
 /* /sock GetStat and SetStat. All multibyte fields use network order. */
 enum { Q9_SS_SOCKET=0x7300, Q9_SS_BIND, Q9_SS_LISTEN, Q9_SS_ACCEPT,
        Q9_SS_CONNECT, Q9_SS_SHUTDOWN, Q9_SS_IFINFO, Q9_SS_ENDPOINT, Q9_SS_POLL,
-       Q9_SS_SENDTO,Q9_SS_RECVFROM,Q9_SS_NETSTATS,Q9_SS_TCPSTATS };
+       Q9_SS_SENDTO,Q9_SS_RECVFROM,Q9_SS_NETSTATS,Q9_SS_TCPSTATS,
+       Q9_SS_LINK_DIAGNOSTICS };
+struct q9_link_diagnostics {
+    uint32_t status, pci_command, ctrl, rx_head, rx_status, tx_head, tx_tail, tx_status;
+    uint32_t rx_good,tx_good,rx_errors,tx_length;
+};
 struct q9_datagram { uint8_t address[4],port[2],length[2],data[Q9_NET_CAP]; };
 enum { Q9_SOCK_STREAM=1, Q9_SOCK_CONTROL=2, Q9_SOCK_DGRAM=3, Q9_SOCK_PAIRED=1, Q9_SOCK_FINISHED=2,
        Q9_SOCK_READABLE=4, Q9_SOCK_WRITABLE=8, Q9_SOCK_ERROR=16 };
@@ -17,6 +22,7 @@ struct q9_socket_info {
 _Static_assert(sizeof(struct q9_socket_info)==32,"socket status layout");
 static inline unsigned q9_sock_size(unsigned code)
 {
+    if(code==Q9_SS_LINK_DIAGNOSTICS) return sizeof(struct q9_link_diagnostics);
     if(code<Q9_SS_SOCKET || code>Q9_SS_TCPSTATS) return 0;
     return code==Q9_SS_SENDTO || code==Q9_SS_RECVFROM ?
         sizeof(struct q9_datagram) : sizeof(struct q9_socket_info);

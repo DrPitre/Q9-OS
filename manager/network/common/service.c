@@ -239,6 +239,13 @@ void q9_net_start(struct q9_net_service *s)
     s->tx=s->rx=s->lease=s->rtt=s->attempts=s->renewing=0;
     s->sequence=0;
     s->phase=DISCOVER;
+#ifdef Q9_NET_FIXED_ADDRESS
+    /* This profile runs only on the dedicated Mac Pro cable. */
+    s->iface.address=Q9_NET_FIXED_ADDRESS;
+    s->iface.prefix=24;
+    s->lease=UINT32_MAX;
+    s->phase=IDLE;
+#endif
     s->result=0;
 }
 static int resolve(struct q9_net_service *s,uint32_t dst)

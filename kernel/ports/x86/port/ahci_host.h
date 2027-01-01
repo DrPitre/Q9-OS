@@ -3,7 +3,7 @@
 #include "pci_config.h"
 #include "ahci.h"
 
-static void *controller(void)
+static void *controller(unsigned *device)
 {
     uint32_t saved = pci_port_read(0xcf8), bar = 0;
     for (unsigned slot = 0; slot < 32 && !bar; ++slot) {
@@ -20,6 +20,7 @@ static void *controller(void)
             if (!(cmd & 4))
                 __asm__ volatile("outw %0,%1" :: "a"((uint16_t)(cmd|4)), "d"((uint16_t)0xcfc));
             bar = value;
+            if (device) *device = addr;
             break;
         }
     }
@@ -53,7 +54,7 @@ static void delay(void *base, unsigned us)
 }
 static int bind_ahci_host(struct ahci *disk, unsigned port, void *dma)
 {
-    void *base = controller();
+    void *base = controller(0);
     if (!base || !(mmio_read(base, 12) & (1U << port))) return -1;
     disk->unit = port;
     disk->host = (struct ahci_host){base, mmio_read, mmio_write, sync_dma, delay,

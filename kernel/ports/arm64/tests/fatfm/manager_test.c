@@ -7,10 +7,12 @@
 #include "../../../../../include/q9block_manager.h"
 extern int64_t q9a_driver_dispatch(void *,uint64_t,uintptr_t,uintptr_t);
 static unsigned char *image;static size_t length;
-static unsigned writes,fail_write,reads;static uint32_t first=2048,total=131072;
+static unsigned writes,fail_write,reads;
+static unsigned removable,generation;static uint32_t first=2048,total=131072;
 static int64_t disk(void *state,uint64_t op,uintptr_t a,uintptr_t b)
 {
-    (void)state;(void)b;
+    (void)state;
+    if(op==Q9D_BLOCK_MEDIA) return generation;
     if(op==Q9D_BLOCK_REPORT) {
         struct q9_block_report *out=(void *)a;
         assert(out && b==sizeof(*out));
@@ -18,9 +20,14 @@ static int64_t disk(void *state,uint64_t op,uintptr_t a,uintptr_t b)
         out->length=4;
         return 0;
     }
-    if(op==Q9D_BLOCK_INFO) { *(struct q9a_block_info *)a=(struct q9a_block_info){length/512,512,0};return 0; }
+    if(op==Q9D_BLOCK_INFO) { *(struct q9a_block_info *)a=(struct q9a_block_info){length/512,512,removable};return 0; }
     if(op==Q9D_BLOCK_SYNC) return 0;
-    struct q9a_block_read *r=(struct q9a_block_read *)a;
+    const struct q9a_block_read *r=(const void *)a;
+    if(removable) {
+        const struct q9a_removable_read *request=(const void *)a;
+        assert(op==Q9D_BLOCK_READ && b==sizeof(*request) && request->generation==generation);
+        r=&request->read;
+    }
     assert(r && r->sector<length/512);
     if(op==Q9D_BLOCK_READ) { reads++;memcpy(r->buffer,image+r->sector*512,512);return 0; }
     assert(op==Q9D_BLOCK_WRITE && r->sector>=first && r->sector<first+total);
@@ -66,10 +73,30 @@ int main(int argc,char **argv)
     }
     struct q9_block_manager_config config={.abi=1,.partition=1,.mode=3,.device="/dd",.block={0,disk}};
     if(!strcmp(scenario,"readonly")) config.mode=1;
+    if(!strcmp(scenario,"removable")) {
+        removable=1;
+        generation=1;
+        config.partition=Q9_BLOCK_MANAGER_REMOVABLE;
+    }
     assert(!q9a_driver_dispatch(0,Q9D_START,(uintptr_t)&config,sizeof(config)));
     int r=openfile(0,"/dd",0x81);
     if(!strncmp(scenario,"bad-",4) || !strcmp(scenario,"oversize")) { assert(r<0 && !writes);goto done; }
     assert(!r);
+    if(removable) {
+        /* An old directory stays stale after a different generation mounts. */
+        unsigned char entry[32];
+        generation=2;
+        assert(!openfile(1,"/dd",0x81));
+        assert(readfile(0,entry,sizeof(entry))==-Q9_ERR_NOTRDY);
+        assert(!closefile(0));
+        assert(!job(Q9R_CLOSE_MASK,0,0,0,0,1U<<1,0,0));
+        assert(openfile(0,"/dd/TEST",0x102)<0);
+        assert(!openfile(0,"/dd",0x81));
+        generation=0;
+        assert(readfile(0,entry,sizeof(entry))==-Q9_ERR_NOTRDY);
+        assert(!closefile(0) && !writes);
+        goto done;
+    }
     struct q9_block_report report;
     memset(&report,0xff,sizeof report);
     assert(job(Q9R_STATUS,0,0,0,Q9A_SS_BLOCK_REPORT,0,&report,4)==-225);
@@ -173,6 +200,25 @@ int main(int argc,char **argv)
     assert(!job(Q9R_REMOVE,0,"/dd/Q9TEST/test.bin",0,0,0,0,0));
     assert(!job(Q9R_MKDIR,0,"/dd/Q9TEST/empty",0,0,0,0,0));
     assert(!job(Q9R_REMOVE,0,"/dd/Q9TEST/empty",0x80,0,0,0,0));
+    assert(!job(Q9R_MKDIR,0,"/dd/Q9TEST/lower",0,0,0,0,0));
+    assert(!openfile(0,"/dd/Q9TEST/lower/child",0x103));
+    assert(writefile(0,data,13)==13 && !closefile(0));
+    assert(!openfile(0,"/dd/Q9TEST",Q9A_MODE_DIR|3));
+    assert(writefile(0,data,13)==-Q9_ERR_BMODE);
+    struct q9a_rename rename={.old_name="lower",.new_name="other"};
+    assert(job(Q9R_SETSTAT,0,0,0,Q9A_SS_RENAME,0,&rename,sizeof(rename))==-Q9_ERR_BMODE);
+    strcpy(rename.new_name,"LOWER");
+    assert(!job(Q9R_SETSTAT,0,0,0,Q9A_SS_RENAME,0,&rename,sizeof(rename)));
+    assert(!seekfile(0,0));
+    int found=0;
+    while(readfile(0,out,32)==32) {
+        if(!memcmp(out,"LOWE",4) && out[4]==('R'|0x80) && !out[5]) found=1;
+    }
+    assert(found && !closefile(0));
+    assert(!openfile(0,"/dd/Q9TEST/LOWER/child",1));
+    assert(readfile(0,out,13)==13 && !memcmp(out,data,13) && !closefile(0));
+    assert(!job(Q9R_REMOVE,0,"/dd/Q9TEST/LOWER/child",0,0,0,0,0));
+    assert(!job(Q9R_REMOVE,0,"/dd/Q9TEST/LOWER",Q9A_MODE_DIR,0,0,0,0));
     assert(!openfile(0,"/dd/Q9TEST/kept.bin",0x103));assert(writefile(0,data,sizeof(data))==sizeof(data));assert(!closefile(0));
     f=fopen(argv[1],"wb");assert(f && fwrite(image,1,length,f)==length && !fclose(f));
  done:

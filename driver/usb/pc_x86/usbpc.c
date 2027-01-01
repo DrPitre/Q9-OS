@@ -4,6 +4,10 @@
 #include "q9driver.h"
 #include "../xhci/xhci.h"
 #include "../xhci/dma_pool.h"
+#ifdef Q9_PC_UHCI
+#include "uhci.h"
+static unsigned using_uhci;
+#endif
 
 static struct q9_xhci hc;
 static struct q9_usb_bus bus;
@@ -87,7 +91,23 @@ static int start(void)
     uint32_t saved = pci_port_read(0xcf8);
     unsigned a = find_controller();
     pci_select(saved);
-    if (a == UINT32_MAX || pc_calibrate(&epoch, &cycles_ms)) return -1;
+    if (pc_calibrate(&epoch, &cycles_ms)) return -1;
+    struct q9_usb_controller controller;
+    if (a == UINT32_MAX) {
+#ifdef Q9_PC_UHCI
+        if (q9_pc_uhci_start(&controller, millis, delay)) return -1;
+        if (q9_usb_init(&bus, &controller)) {
+            (void)q9_pc_uhci_stop();
+            return -1;
+        }
+        using_uhci = 1;
+        bus.window_keys = 1;
+        ready = 1;
+        return 0;
+#else
+        return -1;
+#endif
+    }
     uint32_t cmd = pci_config(a+4);
     if ((cmd & 6) != 6) {
         pci_select(0x80000000U | (a+4));
@@ -105,7 +125,6 @@ static int start(void)
     ops.dma_sync = sync_dma;
     ops.millis = millis;
     ops.delay = delay;
-    struct q9_usb_controller controller;
     if (q9_xhci_init(&hc, &ops, &controller)) return -1;
     if (q9_usb_init(&bus, &controller)) return -1;
     bus.window_keys = 1;
@@ -124,16 +143,28 @@ static int start(void)
 
 int64_t q9a_driver_dispatch(void *data, uint64_t op, uintptr_t a, uintptr_t b)
 {
-    (void)data; (void)a; (void)b;
+    (void)data;
     if (op == Q9D_START) return ready ? 0 : start();
     if (op == Q9D_STOP) {
         ready = 0;
+#ifdef Q9_PC_UHCI
+        if (using_uhci) {
+            int result = q9_pc_uhci_stop();
+            if (!result) using_uhci = 0;
+            return result;
+        }
+#endif
         return hc.started ? q9_xhci_shutdown(&hc) : 0;
     }
     if (!ready) return -1;
     switch (op) {
     case Q9D_POLL: q9_usb_poll(&bus); return millis(0);
     case Q9D_READ: return q9_usb_getchar(&bus);
+    case Q9D_BLOCK_INFO:
+    case Q9D_BLOCK_READ:
+    case Q9D_BLOCK_WRITE:
+    case Q9D_BLOCK_SYNC:
+    case Q9D_BLOCK_MEDIA: return q9_usb_storage(&bus,op,a,b);
     case Q9D_MOUSE: return q9_usb_mouse_event(&bus);
     default: return -1;
     }

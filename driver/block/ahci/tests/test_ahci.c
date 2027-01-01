@@ -43,6 +43,10 @@ static void wr(void *ctx, unsigned reg, uint32_t value)
         data[99] = 3;
         data[54] = '9';
         data[55] = 'Q';
+        data[20] = '9';
+        data[21] = 'Q';
+        data[22] = 'S';
+        data[23] = ' ';
         if (m->extended) {
             data[167] = 0x44;
             data[205] = 1;
@@ -93,6 +97,9 @@ int main(void)
         wr(&m, 0x124, 0x101);
         assert(!ahci_driver(&d,Q9D_START,0,0));
         assert(!strcmp(d.media.model,"Q9"));
+        char serial[20];
+        ahci_serial(&d,serial);
+        assert(!memcmp(serial,"Q9 S                ",sizeof(serial)));
         struct q9a_block_info info;
         assert(!ahci_driver(&d,Q9D_BLOCK_INFO,(uintptr_t)&info,sizeof(info)));
         assert(info.read_only && info.sector_size == (ext ? 4096 : 512));

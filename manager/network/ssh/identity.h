@@ -6,6 +6,7 @@
 #include "wire.h"
 
 #define CLIENT_KEY "/dd/SYS/sshclient.der"
+#define HOST_KEY "/dd/SYS/sshhost.der"
 static const byte algorithm[]="ecdsa-sha2-nistp256";
 static struct {
     byte der[256],blob[104];
@@ -46,7 +47,7 @@ static int load_identity(void)
     return bad;
 }
 
-static int generate_identity(void)
+static int generate_identity(const char *path)
 {
     WC_RNG rng;
     ecc_key key;
@@ -59,10 +60,10 @@ static int generate_identity(void)
     }
     wc_FreeRng(&rng);
     if(rc<=0 || (unsigned)rc>sizeof identity.der) return -1;
-    int f=q9_create(CLIENT_KEY,Q9_WRITE|Q9A_MODE_EXCL,3);
+    int f=q9_create(path,Q9_WRITE|Q9A_MODE_EXCL,3);
     if(f<0) return -1;
     int ok=q9_write(f,identity.der,rc)==rc;
-    if(q9_close(f) || !ok) { q9_delete(CLIENT_KEY,0);return -1; }
+    if(q9_close(f) || !ok) { q9_delete(path,0);return -1; }
     clear_identity();
     return 0;
 }
@@ -72,7 +73,7 @@ int q9_ssh_identity(int generate)
     if(wolfSSH_Init()) return Q9_ERR_NOTRDY;
     byte encoded[145];
     word32 n=sizeof encoded-1;
-    int bad=(generate && generate_identity()) || load_identity() ||
+    int bad=(generate && generate_identity(CLIENT_KEY)) || load_identity() ||
         Base64_Encode_NoNl(identity.blob,sizeof identity.blob,encoded,&n);
     clear_identity();
     wolfSSH_Cleanup();
@@ -84,4 +85,13 @@ int q9_ssh_identity(int generate)
     q9_puts(1,(const char *)algorithm);q9_puts(1," ");
     q9_putln(1,(const char *)encoded);
     return 0;
+}
+
+int q9_ssh_host_keygen(void)
+{
+    if(wolfSSH_Init()) return Q9_ERR_NOTRDY;
+    int result=generate_identity(HOST_KEY);
+    clear_identity();
+    wolfSSH_Cleanup();
+    return result ? Q9_ERR_NOTRDY : 0;
 }

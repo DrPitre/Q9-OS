@@ -160,6 +160,8 @@ bytes. An empty queue returns -246. Use `I$Read` to consume the bytes.
 | Ctrl-Right or Clear | Next window, wrapping from 4 to 1 |
 | Ctrl-Left or Shift-Clear | Previous window, wrapping from 1 to 4 |
 | Alt-Tab or Alt-Shift-Tab | Next or previous window |
+| Alt-B | Open Files at `/dd` |
+| Alt-A | Open Apps at `/dd/CMDS` |
 | Alt-arrows | Move focus in the grid or switch the split pane |
 | Alt-T | Abort a partial graphics transfer and return the focused pane to text |
 | Alt-Enter | Maximize or restore |
@@ -341,19 +343,80 @@ Fixed layouts retain their geometry. Run `window mouse` on a window or
 button bits (left 1, right 2, middle 4), cumulative wheel motion and the
 window containing the hotspot. Three-byte boot reports have no wheel.
 
-Alt-Tab and Shift-Alt-Tab display the switcher and cycle through windows.
+The task strip in the overlapping layout shows open and minimized
+windows. Click a tab to focus or restore its window. Alt-Tab and
+Shift-Alt-Tab also cycle through windows.
+
+From the primary shell, Alt-B opens the file browser at `/dd`.
+Alt-A opens it at `/dd/CMDS`, where you can select a program and click **Run** or press Enter.
+The browser has shortcuts for Home, Apps, and mounted volumes.
+Starting the browser preserves the command draft at the shell prompt.
+The shortcuts are available while the primary shell owns its prompt.
+
 A filled title bar and thin outline identify each bordered pane. The active
 pane uses its configured accent color. An explicit title takes priority over
-the foreground program name. In custom layouts, title buttons appear at
-14 columns. Use the `volume` command to adjust the master sound level.
+the foreground program name. Custom layouts use compact title-bar controls
+on narrow windows. Drag an edge or corner to resize the window, or drag
+the title bar to move it. Use the `volume` command to adjust master volume.
 
+- Click the square button or double-click the title bar to maximize.
+  Repeat to restore the previous size and position.
 - Click `_` to minimize, then click its numbered task at the bottom to
   restore. At least one window stays visible.
 - Click `X` to send S_QUIT to the newest process that inherited this
   terminal as standard input. Programs can intercept it. The window
-  closes when its last path and explicit attachment are released.
-  The primary console has no close button. Output redirection alone does
-  not give the terminal control over a process.
+  closes after that session ends. The primary console has no close
+  button. Output redirection alone does not give the terminal control
+  over a process.
+
+Title-bar buttons activate when released over the same button. Move off
+the button before releasing to cancel.
+
+The focused pane has a teal title bar and a focus marker. Inactive panes
+use slate. Title labels use the console face with separate vertical
+padding. Narrow windows make room for the title and its controls.
+
+### Desktop wallpaper
+
+On native Q9, set a PNG or JPEG directly from its path, or restore the solid
+desktop with `--clear`. To reapply an image on boot, add the command to
+`/dd/startup`.
+
+```sh
+wallpaper /dd/FILES/photo.jpg
+wallpaper --clear
+wallpaper --window /w2 /dd/FILES/photo.jpg
+wallpaper --window /w2 --clear
+```
+
+A window backdrop is drawn behind its text and follows the pane when it
+moves or resizes. It is fitted to the text area with a centered crop and
+blended with the text background color. Graphics canvases draw their own
+content.
+
+The shared `wdesktop` startup procedure opens two terminal panes, focuses
+`/w1`, and loads `/dd/IMAGES/bayou-night.jpg`. Put the image at that path and
+add `/dd/SCRIPTS/wdesktop` to `/dd/startup` to enable it.
+
+On the host, `tools/image/common/wallpaper.py` can also convert images in
+other Pillow-supported formats into a Q9 graphics stream.
+
+```sh
+python3 tools/image/common/wallpaper.py photo.png wallpaper.gp
+python3 tools/image/common/wallpaper.py --clear clear-wallpaper.gp
+```
+
+Copy the streams to `/dd/FILES` and use `merge /dd/FILES/wallpaper.gp >/term`
+at the Q9 prompt. The image fills the exposed desktop with a centered
+crop. Full-screen panes cover the desktop. Merge the clear stream to
+restore the solid background. Resending the image stream replaces the
+wallpaper. To reapply it on boot, merge the stream from startup.
+
+The stream loads GP type `89` with packed RGB bytes, then selects its
+two-byte buffer key with `ESC 68`. Use `ESC 69` on a window path to select
+the same kind of buffer for that text pane. Both take the buffer group and
+number as two bytes. Key zero clears the corresponding selection. Images
+are limited to 2,073,600 pixels with either dimension at most 2,048.
 
 Startup loads CC 01 for the arrow, CC 02 and 05 for diagonals, CC 03
 for horizontal resizing and CC 04 for vertical resizing. WINMAN centers
@@ -394,7 +457,11 @@ display 1b 78 00 a0 64 32 0e 1b 7c 00 a0 64 01 1b 7a <>/w2
 
 Use `window /w2 text` to reveal its text buffer. Any window can switch
 modes independently. Entering G1 or G2 starts a fresh 320×200 canvas with
-16 or 256 palette entries. The Pi scales it into a centered 4:3 viewport
+16 or 256 palette entries. Mode 03 starts a 640×240 canvas with 256 entries.
+WINMAN allocates its two larger buffers when entering the mode and releases
+them when leaving it. Query `Q9A_SS_CANVAS_SIZE` to confirm the active size
+(width in the low 16 bits, height in the high 16 bits). The renderer scales
+the canvas into a centered 4:3 viewport
 using nearest-neighbor sampling. Moving, covering and maximizing a window
 preserve its pixels. Text output continues to update the underlying text
 buffer. `window size` always reports text cells.
@@ -409,7 +476,7 @@ text palette. Higher entries use RGB332.
 |---|---|
 | 1B 66 | Clear pending console-font labels |
 | 1B 67 x y character color | Add a console-font ASCII glyph with an 8×12 canvas footprint |
-| 1B 71 mode | 00 text, 01 G1, 02 G2 |
+| 1B 71 mode | 00 text, 01 G1, 02 G2, 03 640×240 indexed |
 | 1B 72 index red green blue | Set one graphics palette entry with 8-bit channels |
 | 1B 73 color | Clear canvas |
 | 1B 74 x y color | Point |
@@ -434,7 +501,7 @@ back buffer, including changes made since the last Present. Overlapping
 regions behave as if the source were saved first. The copy clips at both
 source and destination edges. A sprite leaves the background intact where
 its pixels match the key. G1 compares the low four bits of both values.
-G2 compares all eight. A fully transparent sprite causes no redraw.
+G2 and mode 03 compare all eight. A fully transparent sprite causes no redraw.
 
 For example, in graphics mode this draws a 3×2 sprite with transparent
 index 0 at (10,10), copies it to (20,10) and presents both changes.
@@ -445,13 +512,12 @@ display 1b 7d 00 0a 0a 00 03 02 00 14 0a 1b 7a <>/w1
 ```
 
 Line and rectangle endpoints must be inside the canvas and are inclusive.
-Blocks accept widths 1–320 and heights 1–200. The receiver consumes the
+Block width and height can range from one pixel to the active canvas dimensions. The receiver consumes the
 entire valid block even when its right or bottom edge is clipped. Payload
 bytes are literal, including CR, NUL and Escape. Use a single writer per
 pane during a transfer. Alt-T resets the parser if a writer stops midway.
 
-Each pane reserves two 64,000-byte buffers with one byte per pixel in both
-modes. Present copies the changed bounding rectangle to the displayed buffer.
+G1 and G2 use two 64,000-byte buffers with one byte per pixel. Present copies the changed bounding rectangle to the displayed buffer.
 The compositor clips to visible spans, so even a focus change cannot expose
 unfinished drawing. Presentation is synchronous without vertical sync.
 The focused window receives keyboard input. Raw arrow sequences are ESC [

@@ -97,7 +97,7 @@ int main(void) {
  assert(bus.dropped==45);while(q9_usb_getchar(&bus)>=0) { }
  for(unsigned int malformed=0;malformed<=8;malformed++) {
   struct fake f={.connected=1,.malformed=malformed};
-  struct q9_usb_controller hc={&f,ports,status,reset,open_dev,packet,control,hub,endpoint,submit,complete,close_dev,millis,delay};
+  struct q9_usb_controller hc={&f,ports,status,reset,open_dev,packet,control,hub,endpoint,submit,complete,close_dev,millis,delay,0,0,0};
   assert(!q9_usb_init(&bus,&hc));q9_usb_poll(&bus);
   if(malformed) { assert(bus.errors && !bus.devices[0].active && f.closes==1); }
   else {

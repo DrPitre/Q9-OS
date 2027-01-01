@@ -69,7 +69,7 @@ void q9a_main(const struct q9a_boot_info *boot_info, const struct q9a_boot_envir
     if(!env || env->magic!=Q9A_BOOT_ENV_MAGIC || env->abi!=Q9A_BOOT_ENV_ABI ||
        env->size!=sizeof(*env) || !q9_boot_memory_valid(&env->memory,UINT32_MAX,UINT32_MAX,4096) || !q9a_memory_count(env) || q9a_memory_count(env)>Q9A_BOOT_MEMORY_RANGES ||
        env->loader_start>=env->loader_end || env->loader_end-env->loader_start<sizeof(*boot_info) ||
-       (env->stream_size && env->module_size<0x2000) || env->module_size>0x100000 || (env->module_start&4095) ||
+       (env->stream_size && env->module_size<0x2000) || env->module_size>Q9A_BOOT_PLACEMENT_LIMIT || (env->module_start&4095) ||
        env->module_start>UINTPTR_MAX-env->module_size ||
        env->stream_start>UINTPTR_MAX-env->stream_size) goto fail;
     extern const uint8_t q9a_kernel_module[],__stack_top[];

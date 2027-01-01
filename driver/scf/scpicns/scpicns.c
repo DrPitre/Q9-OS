@@ -90,8 +90,14 @@ static void session(void *ctx,struct q9a_session *info)
 static int get_status(void *ctx,uint32_t code,void *buffer,size_t size)
 {
     struct state *s=ctx;
+    if(s->window && code==Q9A_SS_DISPLAY_INFO && buffer && size==sizeof(struct q9a_display_info))
+        return (int)q9a_driver_call(&s->winman,Q9D_DISPLAY_INFO,(uintptr_t)buffer,size);
     if(s->window && code==Q9A_SS_CANVAS_MOUSE && buffer && size==sizeof(struct q9a_canvas_mouse))
         return (int)q9a_driver_call(&s->winman,Q9D_CANVAS_MOUSE,(uintptr_t)buffer,s->window-1);
+    if(s->window && code==Q9A_SS_CANVAS_SIZE && buffer && size==sizeof(uint32_t)) {
+        *(uint32_t *)buffer = q9a_driver_call(&s->winman,Q9D_CANVAS_SIZE,0,s->window-1);
+        return 0;
+    }
     if(s->window && code==Q9A_SS_CANVAS_TEXT && buffer && size==sizeof(uint32_t)) {
         *(uint32_t *)buffer = 1;
         return 0;
@@ -198,7 +204,8 @@ int q9a_picns_start(void *ctx,size_t size,const struct q9a_device_config *config
         if(j<i) { if(i==3) return -225;continue; }
         if(i==3) {
             if(s->window) {
-                error=(int)q9a_driver_call(&s->winman,Q9D_START,(uintptr_t)&s->devices,sizeof(s->devices));
+                struct wm_start wm={.devices=s->devices,.attach_on_open=1,.preserve_primary=1};
+                error=(int)q9a_driver_call(&s->winman,Q9D_START,(uintptr_t)&wm,sizeof wm);
                 if(error) return error;
                 /* Maintenance output follows the primary text window. */
                 s->physical=s->devices.output;s->devices.output=s->winman;

@@ -345,9 +345,8 @@ The descriptor has a Q9 LP64 dd_com/SCF organization and versioned native
 extension. Path and logical-unit options are separate. The concrete sizes,
 mapping-type numbers and extension are Q9 ABI choices, with no external
 compatibility claim. See [term format](../../../driver/scf/scpl011/desc/README.md).
-GetStt/SetStt support the SCF path-option buffer at native code 0. The current table supports
-one attached SCF logical unit and up to `Q9A_REMOTE_DEVICES` (4) remote drives (RFM or DHF).
-Alternative output devices and dynamically attaching multiple UARTs remain future work.
+GetStt/SetStt support the SCF path-option buffer at native code 0.
+The native IOMan registry grows when devices and aliases attach.
 
 ## SCF path-option services and tmode
 
@@ -375,9 +374,9 @@ slot count/stride and timeout are descriptor configuration. This native remote
 descriptor extension and device-type 0x8000 are Q9-specific. Failed attachment
 rolls back module links; successful attachments remain resident until reboot.
 
-Each remote drive gets its own manager and transport state block from the kernel
-(`remote_count` blocks of `remote_size` and `transport_size` bytes in
-`q9a_io_dependencies`), its own 32 backend paths and its own deferred closes. A process
+Each remote drive gets its own manager and transport state on first attachment,
+its own 32 backend paths and its own deferred closes. Open paths and pending jobs
+retain stable attachment addresses when the registry grows. A process
 has at most one pending remote request; IOMan records the drive it went to. Poll and
 interrupt calls go to every attached drive. A descriptor whose manager, driver and port
 equal those of an attached drive is another name for that drive (for example `/h1` for

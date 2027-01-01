@@ -1,6 +1,8 @@
 """Build the x86-64 QEMU boot stream from shared native Q9 components."""
 from pathlib import Path
 import json
+import base64
+from ipaddress import IPv4Address
 import os
 import subprocess as sp
 import sys
@@ -12,8 +14,9 @@ sys.path.insert(0, str(repo / "tools"))
 from q9build.module_format import X86_64_MODULE_SYNC, fixed_kernel, native_system_module
 from q9build.elf import pack_program
 from q9build.device_descriptor import build_descriptor, window_selector, BOOT_WINDOW_UNITS
-from q9build.device_descriptor import build_block_descriptor, BLOCK_MANAGER_VOLUME, build_local_descriptor
+from q9build.device_descriptor import build_block_descriptor, BLOCK_MANAGER_VOLUME, BLOCK_MANAGER_REMOVABLE, build_local_descriptor
 from q9build.init_module import build_init
+from q9build.remote_control import remote_options
 
 from q9build.bom import NETWORK_COMMANDS, check_boot, expand
 
@@ -25,8 +28,36 @@ resident = []
 ssh_enabled = os.environ.get("Q9_X64_SSH") == "1"
 disk_profile = os.environ.get("Q9_X64_DISK") == "1"
 macpro = os.environ.get("Q9_X64_MACPRO11") == "1"
-if macpro and (disk_profile or ssh_enabled):
-    sys.exit("The Mac Pro first-boot profile must be built without disk or SSH options.")
+# The IA32 EFI loader can use the same SATA boot-file selector as the PC disk loader.
+sata_stage = disk_profile or os.environ.get("Q9_X64_SATA_BOOTFILE") == "1"
+boot_port = os.environ.get("Q9_X64_SATA_BOOT_PORT", "0")
+if boot_port not in ("0", "1", "2", "3") or (boot_port != "0" and not (sata_stage and macpro)):
+    sys.exit("A nonzero SATA boot port requires an internal Mac Pro SATA boot profile.")
+if sata_stage and not (disk_profile or macpro):
+    sys.exit("The standalone SATA boot-file stage needs the IA32 EFI profile.")
+if macpro and disk_profile:
+    sys.exit("The Mac Pro profile uses its own SATA layout and available network tools.")
+ssh_public_key = os.environ.get("Q9_SSH_BOOT_PUBLIC_KEY")
+ssh_boot = ssh_enabled and not disk_profile and ssh_public_key is not None
+if ssh_public_key and not ssh_boot:
+    sys.exit("SSH boot enrollment requires the native standalone SSH profile.")
+ssh_boot_flags = []
+if ssh_boot:
+    algorithm, encoded, *_ = Path(ssh_public_key).read_bytes().split()
+    public_key = base64.b64decode(encoded, validate=True)
+    if (algorithm != b"ecdsa-sha2-nistp256" or len(public_key) != 104 or
+            public_key[:39] != b"\0\0\0\x13ecdsa-sha2-nistp256\0\0\0\x08nistp256\0\0\0\x41" or
+            public_key[39] != 4):
+        sys.exit("SSH boot enrollment requires an ECDSA P-256 public key.")
+    key_body = ", ".join(f"0x{byte:02x}" for byte in public_key)
+    (out/"q9-ssh-boot-config.h").write_text(
+        "static const unsigned char q9_ssh_boot_key[] = {" + key_body + "};\n")
+    ssh_boot_flags = ["-DQ9_SSH_BOOT", f'-DQ9_SSH_BOOT_DISK="/h{boot_port}"', f"-I{out}"]
+compat = {name: os.getenv(f"Q9_MACPRO_CONTROL_{name}") for name in ("KEY", "HOST", "GUEST", "PROBE")}
+control_flags, guest = remote_options(out, compat)
+if disk_profile and control_flags:
+    sys.exit("The x86-64 disk profile provides authenticated restart through SSH.")
+sata_bays = macpro or os.environ.get("Q9_X64_SATA_BAYS") == "1"
 ia32_bootstrap = out / "ia32_bootstrap.bin"
 ia32_bootstrap.unlink(missing_ok=True)
 target = "x86-64-disk" if disk_profile else "x86-64"
@@ -40,7 +71,7 @@ def add(name, data):
     if disk_profile and (name in disk_modules or name in disk_commands):
         directory = "MODULES" if name in disk_modules else "CMDS"
         files[directory+"/"+name] = bytes(data)
-    elif name in disk_commands:
+    elif name in disk_commands and not (ssh_boot and name == "q9ssh"):
         path = out/"rootfs/DD/CMDS"/name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -103,10 +134,11 @@ def build(name, kind, entry, sources, extra=(), scratch=0):
         extra = [*extra, f"-DQ9_TOOL_PRIVATE_BYTES={scratch}"]
         data_size += scratch
     objects = []
+    tail_options = ("-W", "-O")
     for i, src in enumerate([start, *sources, asm]):
         obj = folder / f"{i}.o"
-        sp.check_call([flags[0], *[f for f in extra if not f.startswith("-W")], *flags[1:],
-                       *[f for f in extra if f.startswith("-W")], "-c", src, "-o", obj])
+        sp.check_call([flags[0], *[f for f in extra if not f.startswith(tail_options)], *flags[1:],
+                       *[f for f in extra if f.startswith(tail_options)], "-c", src, "-o", obj])
         objects.append(obj)
     elf = folder / (name+".elf")
     if disk_profile and not entry and name in disk_commands:
@@ -128,7 +160,8 @@ def build(name, kind, entry, sources, extra=(), scratch=0):
                                65536, (8).to_bytes(8, "little"), data_size, [], [0]))
 
 
-build("platform", 0xc01, "q9a_platform_start", ["platform_module.c"])
+build("platform", 0xc01, "q9a_platform_start", ["platform_module.c"],
+      ["-DQ9_PC_CF9_RESET"] if macpro else [])
 build("tkpc", 0xc01, "q9a_ticker_start", ["ticker_module.c"])
 rtc = repo/"driver/rtc/pc_x86"
 build("rtcpc", 0xc01, "q9a_rtc_start", [rtc/"native.c", rtc/"rtcpc.c"], ["-I../../paramblock"])
@@ -148,13 +181,20 @@ fat = repo/"manager/fatfm"
 build("fatfm", 0xd01, dispatch,
       [fat/file for file in ("fatfm.c", "vendor/ff.c", "vendor/ffunicode.c", "string.c")],
       ["-I"+str(fat/"service")] + (['-DQ9_FAT_ROOT="/Q9X64"'] if disk_profile else []))
-volume = "dd" if disk_profile or ssh_enabled else "h0"
+volume = "dd" if disk_profile or (ssh_enabled and not ssh_boot) else "h0"
 add(volume, build_block_descriptor(dict(name=volume, driver="rbahci", manager="fatfm",
                                       partition=BLOCK_MANAGER_VOLUME, mode=3), sync))
 build("winman", 0xe01, dispatch, [drivers/"video/winman/winman.c"])
 build("pcvideo", 0xe01, dispatch, [drivers/"scf/pc_x86/video.c"])
 build("usbpc", 0xe01, dispatch, [drivers/"usb"/file for file in
-      ("pc_x86/usbpc.c", "xhci/xhci.c", "host/bus.c", "host/hid.c")])
+      ("pc_x86/usbpc.c", "xhci/xhci.c", "host/bus.c", "host/hid.c", "class/msc.c",
+       "pc_x86/uhci.c")], ["-DQ9_PC_UHCI"])
+usb_storage = build_block_descriptor(dict(name="u0", driver="usbpc", manager="fatfm",
+                                          partition=BLOCK_MANAGER_REMOVABLE, mode=1), sync)
+if disk_profile:
+    add("u0", usb_storage)
+else:
+    (modules/"u0.mod").write_bytes(usb_storage)
 build("scpc", 0xe01, "q9a_picns_start", [drivers/"scf/scpicns/scpicns.c"])
 term.update(port=1, driver="scpc", baud=0, clock=0, irq=0,
             bindings=dict(output=dict(module="pcvideo"), mirror=dict(module="pcvideo"),
@@ -165,8 +205,7 @@ add("w", build_descriptor(selector, sync))
 for unit in BOOT_WINDOW_UNITS:
     name = f"w{unit}"
     add(name, build_descriptor(dict(term, name=name, port=unit, bindings=selector["bindings"]), sync))
-install_name = "Q9 kernel initialized on Mac Pro 1,1" if macpro else "Q9-OS/x86-64"
-add("init", build_init(dict(install_name=install_name, initial_program="sysgo", parameters="", system_device="/dd",
+add("init", build_init(dict(install_name="Q9-OS/x86-64", initial_program="sysgo", parameters="", system_device="/dd",
     console="/term", processes=8, paths=64, tick_rate=100, time_slice=1, max_signals=32,
     system_priority=128, min_priority=0, max_age=0, compat=0, ticker="tkpc",
     rtc="rtcpc", ioman="ioman"), module_sync=sync))
@@ -186,10 +225,12 @@ sys.path.insert(0, str(common_tools))
 from q9_commands import commands, programs, power_operations, warnings
 manifest = commands(native=True)
 utilities = programs("shared", "graphical")
-if disk_profile:
-    disk_commands += expand(target, "commands", tools=manifest, graphics=programs("graphical"))
-build("sysgo", None, None, [repo/"cmds/sysgo/sysgo.c", *common, *([] if disk_profile else [display])],
-      [*([] if disk_profile else ["-DQ9_DISKLESS_DISPLAY"])])
+disk_commands += expand(target, "commands", tools=manifest, graphics=programs("graphical"))
+build("sysgo", None, None, [repo/"cmds/sysgo/sysgo.c", *common, *([] if disk_profile else [display]),
+      *([repo/"cmds/sysgo/remote_control.c", repo/"kernel/core/q9k_string.c"] if control_flags else []),
+      *([repo/"cmds/sysgo/ssh_boot.c"] if ssh_boot else [])],
+      [*([] if disk_profile else ["-DQ9_DISKLESS_DISPLAY"]), *control_flags, *ssh_boot_flags,
+       *(["-DQ9_REMOTE_SATA"] if control_flags and sata_bays else [])])
 build("q9sh", None, None, [repo/"cmds/q9sh/q9sh.c", *common, rt/"q9param.c", repo/"kernel/core/q9k_string.c"],
       ["-DQ9SH_STACK_STATE", "-DQ9SH_Q9_RUNTIME", "-DQ9SH_NO_NATIVE_MAIN", '-DQ9SH_PLATFORM_NAME="x86-64"'])
 build("window", None, None, [tools/utilities["window"]])
@@ -219,19 +260,43 @@ else:
     for name in expand(target, "utilities") + (["echo"] if ssh_enabled else []):
         utility(name)
 net = repo/"manager/network"
+build("sntp", None, None, [net/"native/sntp.c", *common, repo/"kernel/core/q9k_string.c"],
+      ["-DQ9_PLAIN_ARGUMENTS"])
 build("e1000", 0xe01, dispatch, [drivers/"network/e1000/e1000.c"], ["-DQ9_NATIVE_DRIVER"])
 build("netip", 0xd01, dispatch, [net/"native/path.c", *[net/"common"/file for file in
-      ("module.c", "service.c", "tcp.c", "dns.c", "route.c")]], ["-I"+str(common_tools/"include")])
+      ("module.c", "service.c", "tcp.c", "dns.c", "route.c")]],
+      ["-I"+str(common_tools/"include"), "-DQ9_NET_LINK_DIAGNOSTICS",
+       *([f"-DQ9_NET_FIXED_ADDRESS={int(guest)}U"] if guest is not None else [])])
 for name in ("net", "sock"):
     add(name, build_local_descriptor(name, "netip", "e1000", sync))
 for name in expand("x86-64", "clients"):
     build(name, None, None, [net/"native/command.c", *common, repo/"kernel/core/q9k_string.c"],
           ["-DQ9_PLAIN_ARGUMENTS", f"-DQ9A_COMMAND={NETWORK_COMMANDS[name]}"])
 assert resident[0] == "kernel"
-if ssh_enabled:
+if ssh_enabled or sata_bays:
     build("rawfm", 0xd01, dispatch, [repo/"manager/raw/native.c"])
+bay_modules = []
+if sata_bays:
+    for port in range(1, 4):
+        name = f"h{port}"
+        add(name, build_block_descriptor(dict(name=name, driver="rbahci", manager="fatfm",
+                                              partition=BLOCK_MANAGER_VOLUME, mode=3, port=port), sync))
+        bay_modules.append(name)
+    build("satainfo", 0xe01, dispatch, [ahci/"inventory.c", ahci/"ahci.c"],
+          ["-I../x86/port", "-I"+str(ahci)])
+    add("bays", build_local_descriptor("bays", "rawfm", "satainfo", sync))
+if ssh_enabled:
     build("pkdvr", 0xe01, dispatch, [repo/"manager/pkman/native/device.c"])
-    build("pcrng", 0xe01, dispatch, [drivers/"scf/pcrng/native.c"])
+    jitter_root = os.environ.get("Q9_JITTERENTROPY_ROOT")
+    if jitter_root:
+        from q9build.jitterentropy import sources as jitter_sources
+        jitter, upstream = jitter_sources(jitter_root)
+        build("pcrng", 0xe01, dispatch, [drivers/"scf/pcrng/jitter.c", *upstream],
+              [f"-I{jitter}", f"-I{jitter/'src'}", f"-I{jitter/'arch'}",
+               f"-I{drivers/'scf/pcrng/jitter_compat'}", f"-I{common_tools/'include'}",
+               f"-I{repo/'lib/q9rt/paramblock/SPF/BSD'}", "-O0", "-Wno-error"])
+    else:
+        build("pcrng", 0xe01, dispatch, [drivers/"scf/pcrng/native.c"])
 if disk_profile or ssh_enabled:
     build("sctty", 0xe01, "q9_tty_init", [repo/"manager/pkman/native/tty.c"])
 if ssh_enabled:
@@ -263,8 +328,15 @@ if disk_profile:
     files["q9boot"] = bytes(stream)
     stage(out/"rootfs/Q9X64",files)
 else:
+    optional_modules = ["rawfm"] if ssh_enabled or sata_bays else []
+    if sata_bays:
+        optional_modules.extend([*bay_modules, "satainfo", "bays"])
+    if ssh_enabled:
+        optional_modules.extend(name for name in expand(target, "secure") if name != "rawfm")
+    if ssh_boot:
+        optional_modules.append("q9ssh")
     check_boot(target, resident[1:], disk=volume, exec_tools=["echo"] if ssh_enabled else [],
-               ssh_modules=expand(target, "secure") if ssh_enabled else [])
+               ssh_modules=optional_modules)
 (out/"q9boot").write_bytes(stream)
 
 # Keep the BIOS packaging separate from the Multiboot ELF used by QEMU.
@@ -275,13 +347,13 @@ assert len(loader) <= 0x200000 and symbols["__loader_end"] <= 0x200000
 assert symbols["__stack_top"] <= 0x600000 and len(stream) <= 0x100000
 stub = out/"usb_entry.o"
 sp.check_call(["clang", "--target=i386-unknown-none-elf", "-c", "usb_entry.S",
-               *(["-DQ9_SATA_BOOT"] if disk_profile else []),
+               *(["-DQ9_SATA_BOOT"] if sata_stage else []),
                f'-DENTRY_PC={symbols["start"]}', f'-DLOADER_END={symbols["__loader_end"]}',
                f'-DSTACK_TOP={symbols["__stack_top"]}', f"-DLOADER_BYTES={len(loader)}",
                f"-DKERNEL_BYTES={len(raw)}", "-o", stub])
 objects = [stub]
 link = ["-Ttext=0x200000"]
-if disk_profile:
+if sata_stage:
     link = ["-T", "disk_boot.ld"]
     for source in (here/"disk_boot.c", here.parent/"x86/q9boot/sata.c", ahci/"ahci.c",
                    fat/"vendor/ff.c", fat/"string.c", repo/"kernel/core/q9k_string.c"):
@@ -291,7 +363,8 @@ if disk_profile:
             "-ffunction-sections", "-fdata-sections", "-I../x86", "-I../x86/port",
             "-I../../core", "-I../../../include", "-I"+str(ahci), "-I"+str(fat/"service"),
             "-I"+str(fat/"vendor"), "-include", "../x86/q9boot/fat_readonly.h",
-            f"-DQ9X_MODULE_SYNC={sync}U", '-DQ9_BOOT_DIRECTORY="Q9X64/"',
+            f"-DQ9X_MODULE_SYNC={sync}U", f"-DQ9_SATA_BOOT_PORT={boot_port}",
+            '-DQ9_BOOT_DIRECTORY="Q9X64/"' if disk_profile else '-DQ9_BOOT_DIRECTORY=""',
             "-c", source, "-o", obj])
         objects.append(obj)
 sp.check_call(["ld.lld", "-m", "elf_i386", "--oformat=binary", "--image-base=0",
@@ -302,3 +375,7 @@ payload = bytearray(stage.ljust(65536, b"\0") + (b"" if disk_profile else loader
 pack_banks(out, 0x200000, payload, video=True, high_ram=True)
 if macpro:
     ia32_bootstrap.write_bytes(loader)
+    mode = out/"ia32_sata_boot"
+    mode.unlink(missing_ok=True)
+    if sata_stage:
+        mode.touch()

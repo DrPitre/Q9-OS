@@ -1,5 +1,6 @@
 /* Span renderer for the native video module. Leave the bootstrap console alone. */
 #include "../winman/window.h"
+#include "../../../include/q9io_abi.h"
 extern char font8x8_basic[128][8] __attribute__((visibility("hidden")));
 struct drawn {
     uint32_t fg, bg, version;
@@ -11,8 +12,7 @@ static unsigned grid_cols, grid_rows, cell_width, cell_height, offset_x, offset_
 static inline void framebuffer_read_barrier(void)
 {
 #if defined(__x86_64__)
-    if (screen.width >= 3840)
-        __asm__ volatile("mfence" ::: "memory");
+    __asm__ volatile("mfence" ::: "memory");
 #endif
 }
 #include "pointer.h"
@@ -68,9 +68,12 @@ static uint64_t glyph_row(unsigned glyph, unsigned y, unsigned w, const struct w
 static uint64_t frame_coverage(struct drawn c, unsigned y)
 {
     static const uint8_t icons[][8] = {
-        [WM_ICON_ACTIVE]   = {0x00, 0x3e, 0x22, 0x3e, 0x22, 0x22, 0x3e, 0x00},
+        [WM_ICON_ACTIVE]   = {0x00, 0x00, 0x00, 0x0c, 0x1e, 0x0c, 0x00, 0x00},
         [WM_ICON_CLOSE]    = {0x00, 0x22, 0x14, 0x08, 0x14, 0x22, 0x00, 0x00},
         [WM_ICON_PENDING]  = {0x00, 0x00, 0x1c, 0x14, 0x1c, 0x00, 0x00, 0x00},
+        [WM_ICON_MAXIMIZE] = {0x00, 0x3e, 0x22, 0x22, 0x22, 0x3e, 0x00, 0x00},
+        [WM_ICON_RESTORE]  = {0x00, 0x3c, 0x24, 0x3e, 0x12, 0x12, 0x1e, 0x00},
+        [WM_ICON_MORE]     = {0x00, 0x00, 0x00, 0x00, 0x00, 0x15, 0x00, 0x00},
         [WM_ICON_MINIMIZE] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00},
     };
     uint64_t bits = 0;
@@ -117,11 +120,9 @@ static uint32_t shade(uint32_t fg, uint32_t bg)
  * keep the same shading while a window moves or resizes. */
 static uint32_t chrome_row(uint32_t bg, unsigned y)
 {
-    if (y == 0) return shade(0xffffff, bg);
-    if (y < 5) return shade(0xffffff, shade(0, bg));
-    if (y < 8) return shade(shade(0xffffff, bg), bg);
-    if (y == 15) return shade(0, shade(0, bg));
-    return y < 13 ? bg : shade(0, bg);
+    if (y == 0) return shade(0xa8bec2, bg);
+    if (y == 15) return shade(0, bg);
+    return bg;
 }
 static inline uint32_t pixel_color(uint32_t rgb)
 {
@@ -184,6 +185,27 @@ static int smooth_glyph(unsigned style, unsigned width, unsigned height)
            cell_width > width && cell_height > height;
 }
 
+/* WINMAN paints exposed desktop and borders with one foreground/background
+ * color and plain cells. Fill in scanline order without sampling glyphs. */
+static int blit_flat_clip(const struct wm_span *s, unsigned top, unsigned bottom)
+{
+    if (s->palette != s->background || !s->count)
+        return 0;
+    for (unsigned i = 0; i < s->count; i++)
+        if (s->cells[i].attr || s->cells[i].style)
+            return 0;
+    unsigned left = s->x * cell_width + s->clip.dx;
+    unsigned right = left + s->count * cell_width;
+    if (left < s->clip.x) left = s->clip.x;
+    if (right > s->clip.x + s->clip.w) right = s->clip.x + s->clip.w;
+    uint32_t color = pixel_color(s->palette[0]);
+    for (unsigned y = top; y < bottom; y++) {
+        volatile uint32_t *row = screen.pixels + (offset_y + y) * screen.pitch + offset_x;
+        for (unsigned x = left; x < right; x++) row[x] = color;
+    }
+    return 1;
+}
+
 static void blit_clipped(const struct wm_span *s)
 {
     struct wm_clip c = s->clip;
@@ -195,6 +217,7 @@ static void blit_clipped(const struct wm_span *s)
     if (first >= bottom)
         return;
     invalidate_cells((struct wm_clip){c.x, first, c.w, bottom - first, 0, 0});
+    if (blit_flat_clip(s, first, bottom)) return;
     uint8_t samples[WM_UPSCALE_LIMIT];
     uint32_t ramp[49], ramp_fg = 0, ramp_bg = UINT32_MAX;
     unsigned sample_width = 0;
@@ -214,8 +237,13 @@ static void blit_clipped(const struct wm_span *s)
             w = 8;
             h = 16;
         }
+        int label = (cell.style & (WM_FRAME_CHROME | WM_FRAME_TEXT)) ==
+                    (WM_FRAME_CHROME | WM_FRAME_TEXT);
+        unsigned padding = label ? cell_height / 8 : 0;
+        unsigned glyph_height = cell_height - 2 * padding;
+        if (label) drawn.style &= ~WM_FRAME_TEXT;
         uint32_t colors[] = {drawn.bg, shade(drawn.fg, drawn.bg), shade(drawn.bg, drawn.fg), drawn.fg};
-        int smooth = smooth_glyph(cell.style, w, h);
+        int smooth = !label && smooth_glyph(cell.style, w, h);
         if (smooth && sample_width != w) {
             for (unsigned x = 0; x < cell_width; ++x)
                 samples[x] = glyph_coordinate(x, w, cell_width);
@@ -223,8 +251,10 @@ static void blit_clipped(const struct wm_span *s)
         }
         for (unsigned y = first; y < bottom; ++y) {
             unsigned sample_y = smooth ? glyph_coordinate(y - top, h, cell_height) : 0;
-            unsigned source_y = smooth ? sample_y >> 2 : ((y - top + 1) * h - 1) / cell_height;
-            uint64_t bits = coverage(drawn, source_y, w, h, &s->font);
+            unsigned relative = y - top - padding;
+            unsigned source_y = smooth ? sample_y >> 2 : ((relative + 1) * h - 1) / glyph_height;
+            uint64_t bits = relative < glyph_height ?
+                            coverage(drawn, source_y, w, h, &s->font) : 0;
             if (cell.style & WM_FRAME_CHROME) {
                 unsigned frame_y = ((y - top + 1) * 16 - 1) / cell_height;
                 colors[0] = chrome_row(drawn.bg, frame_y);
@@ -368,14 +398,16 @@ static uint32_t label_pixel(uint32_t fg, uint32_t bg, unsigned alpha)
 static void raster_labels(const struct wm_raster *s, unsigned vx, unsigned vy, unsigned vw, unsigned vh,
                           struct wm_clip clip)
 {
+    unsigned source_width = s->source_width ? s->source_width : WM_WIDTH;
+    unsigned source_height = s->source_height ? s->source_height : WM_HEIGHT;
     struct wm_font_view font = s->label_font;
     unsigned fw = font.bytes ? font.width : 8, fh = font.bytes ? font.height : 8;
     for (unsigned i = 0; i < s->label_count; ++i) {
         struct wm_label label = s->labels[i];
-        unsigned x0 = vx + (label.x * vw + WM_WIDTH - 1) / WM_WIDTH;
-        unsigned x1 = vx + ((label.x + WM_LABEL_WIDTH) * vw + WM_WIDTH - 1) / WM_WIDTH;
-        unsigned y0 = vy + (label.y * vh + WM_HEIGHT - 1) / WM_HEIGHT;
-        unsigned y1 = vy + ((label.y + WM_LABEL_HEIGHT) * vh + WM_HEIGHT - 1) / WM_HEIGHT;
+        unsigned x0 = vx + (label.x * vw + source_width - 1) / source_width;
+        unsigned x1 = vx + ((label.x + WM_LABEL_WIDTH) * vw + source_width - 1) / source_width;
+        unsigned y0 = vy + (label.y * vh + source_height - 1) / source_height;
+        unsigned y1 = vy + ((label.y + WM_LABEL_HEIGHT) * vh + source_height - 1) / source_height;
         unsigned left = x0 > clip.x ? x0 : clip.x, right = x1 < clip.x + clip.w ? x1 : clip.x + clip.w;
         unsigned top = y0 > clip.y ? y0 : clip.y, bottom = y1 < clip.y + clip.h ? y1 : clip.y + clip.h;
         if (left >= right || top >= bottom) continue;
@@ -415,7 +447,7 @@ static void raster_labels(const struct wm_raster *s, unsigned vx, unsigned vy, u
     }
 }
 
-/* Scale 320x200 to the largest centered 4:3 viewport. Only draw the
+/* Scale the indexed canvas to the largest centered 4:3 viewport. Only draw the
  * unobscured part of one cell row, using the pitch supplied by firmware. */
 static int raster_cells_span(const struct wm_raster *s)
 {
@@ -423,6 +455,8 @@ static int raster_cells_span(const struct wm_raster *s)
         s->w > grid_cols - s->x || s->h > grid_rows - s->y || s->row >= s->h || s->left >= s->w ||
         s->count > s->w - s->left || s->trim_right >= cell_width || s->trim_bottom >= cell_height)
         return -1;
+    unsigned source_width = s->source_width ? s->source_width : WM_WIDTH;
+    unsigned source_height = s->source_height ? s->source_height : WM_HEIGHT;
     unsigned bw = s->w * cell_width - s->trim_right, bh = s->h * cell_height - s->trim_bottom;
     unsigned vw, vh;
     wm_fit_canvas(bw, bh, &vw, &vh);
@@ -445,11 +479,11 @@ static int raster_cells_span(const struct wm_raster *s)
         if (c.y + c.h < origin_y + bottom) bottom = c.y + c.h - origin_y;
     }
     /* Partial updates leave the letterbox untouched. */
-    if (s->x0 || s->y0 || s->x1 != WM_WIDTH || s->y1 != WM_HEIGHT) {
-        unsigned l = ox + (s->x0 * vw + WM_WIDTH - 1) / WM_WIDTH;
-        unsigned r = ox + (s->x1 * vw + WM_WIDTH - 1) / WM_WIDTH;
-        unsigned t = oy + (s->y0 * vh + WM_HEIGHT - 1) / WM_HEIGHT;
-        unsigned b = oy + (s->y1 * vh + WM_HEIGHT - 1) / WM_HEIGHT;
+    if (s->x0 || s->y0 || s->x1 != source_width || s->y1 != source_height) {
+        unsigned l = ox + (s->x0 * vw + source_width - 1) / source_width;
+        unsigned r = ox + (s->x1 * vw + source_width - 1) / source_width;
+        unsigned t = oy + (s->y0 * vh + source_height - 1) / source_height;
+        unsigned b = oy + (s->y1 * vh + source_height - 1) / source_height;
         if (first < l)
             first = l;
         if (end > r)
@@ -471,9 +505,9 @@ static int raster_cells_span(const struct wm_raster *s)
      * sample the same columns as a whole frame, even when shrinking. */
     unsigned left = first < ox ? ox : first;
     unsigned right = end > ox + vw ? ox + vw : end;
-    unsigned column = (left - ox) * WM_WIDTH;
+    unsigned column = (left - ox) * source_width;
     unsigned src0 = column / vw, phase0 = column % vw;
-    unsigned step = WM_WIDTH / vw, remainder = WM_WIDTH % vw;
+    unsigned step = source_width / vw, remainder = source_width % vw;
     for (unsigned y = top; y < bottom; ++y) {
         volatile uint32_t *dst = screen.pixels + (offset_y + origin_y + y) * screen.pitch +
                                  offset_x + origin_x;
@@ -482,7 +516,7 @@ static int raster_cells_span(const struct wm_raster *s)
                 dst[x] = 0;
             continue;
         }
-        const uint8_t *src = s->pixels + ((y - oy) * WM_HEIGHT / vh) * WM_WIDTH;
+        const uint8_t *src = s->pixels + ((y - oy) * source_height / vh) * source_width;
         for (unsigned x = first; x < left; ++x) dst[x] = 0;
         unsigned sx = src0, phase = phase0;
         for (unsigned x = left; x < right; ++x) {
@@ -526,14 +560,95 @@ static int raster(const struct wm_raster *s)
     return result;
 }
 
+static int backdrop(const struct wm_backdrop *image)
+{
+    const struct wm_clip c = image->clip;
+    unsigned width = grid_cols * cell_width, height = grid_rows * cell_height;
+    if (!image->rgb || !image->width || !image->height || image->width > 2048 ||
+        image->height > 2048 || !c.w || !valid_clip(c)) return -1;
+    /* Uniform scaling with a centered crop. Start from absolute grid pixels
+     * so disjoint repaint clips sample exactly the same parts of the image. */
+    unsigned sw = image->width << 16, sh = image->height << 16;
+    unsigned step = sw / width < sh / height ? sw / width : sh / height;
+    unsigned start_x = (sw - width * step) / 2 + c.x * step + step / 2;
+    unsigned sy = (sh - height * step) / 2 + c.y * step + step / 2;
+    int hit = intersects_pointer(c.x, c.y, c.w, c.h);
+    if (hit) pointer_pixels(0);
+    invalidate_cells(c);
+    for (unsigned y = c.y; y < c.y + c.h; ++y, sy += step) {
+        const uint8_t *source = image->rgb + 3 * ((sy >> 16) * image->width);
+        volatile uint32_t *out = screen.pixels + (offset_y + y) * screen.pitch + offset_x + c.x;
+        unsigned sx = start_x;
+        for (unsigned x = 0; x < c.w; ++x, sx += step) {
+            const uint8_t *p = source + 3 * (sx >> 16);
+            out[x] = pixel_color((uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2]);
+        }
+    }
+    if (hit) pointer_pixels(1);
+    return 0;
+}
+
+static int window_backdrop(const struct wm_image_span *run)
+{
+    const struct wm_span *s = &run->text;
+    struct wm_clip c = s->clip, pane = run->pane;
+    if (!run->rgb || !run->width || !run->height || run->width > 2048 || run->height > 2048 ||
+        !c.w || !valid_clip(c) || !pane.w || !pane.h ||
+        c.x < pane.x || c.y < pane.y || c.x+c.w > pane.x+pane.w || c.y+c.h > pane.y+pane.h)
+        return -1;
+    unsigned top = s->y * cell_height + c.dy;
+    if (c.y < top || c.y+c.h > top+cell_height)
+        return -1;
+    unsigned sw = run->width << 16, sh = run->height << 16;
+    unsigned step = sw/pane.w < sh/pane.h ? sw/pane.w : sh/pane.h;
+    unsigned sx0 = (sw - pane.w*step)/2 + (c.x-pane.x)*step + step/2;
+    unsigned sy0 = (sh - pane.h*step)/2 + (c.y-pane.y)*step + step/2;
+    unsigned fw = s->font.bytes ? s->font.width : 8;
+    unsigned fh = s->font.bytes ? s->font.height : 8;
+    int hit = intersects_pointer(c.x, c.y, c.w, c.h);
+    if (hit) pointer_pixels(0);
+    invalidate_cells(c);
+    for (unsigned n = 0; n < s->count; ++n) {
+        unsigned origin = (s->x+n)*cell_width + c.dx;
+        unsigned left = origin > c.x ? origin : c.x;
+        unsigned right = origin+cell_width < c.x+c.w ? origin+cell_width : c.x+c.w;
+        if (left >= right) continue;
+        struct drawn cell = drawn_cell(s, s->cells[n]);
+        unsigned sy = sy0;
+        for (unsigned y = c.y; y < c.y+c.h; ++y, sy += step) {
+            const uint8_t *source = run->rgb + 3*(sy >> 16)*run->width;
+            volatile uint32_t *out = screen.pixels + (offset_y+y)*screen.pitch + offset_x;
+            unsigned sx = sx0 + (left-c.x)*step;
+            unsigned gy = ((y-top+1)*fh-1)/cell_height;
+            uint64_t bits = coverage(cell, gy, fw, fh, &s->font);
+            for (unsigned x = left; x < right; ++x, sx += step) {
+                const uint8_t *p = source + 3*(sx >> 16);
+                uint32_t bg = shade(pixel_color((uint32_t)p[0]<<16 | (uint32_t)p[1]<<8 | p[2]), cell.bg);
+                unsigned gx = ((x-origin+1)*fw-1)/cell_width;
+                out[x] = blend_glyph(cell.fg, bg, 16*((bits >> (2*gx)) & 3));
+            }
+        }
+    }
+    if (hit) pointer_pixels(1);
+    return 0;
+}
+
 /* Common framebuffer operations. Platform setup and input stay in the binding. */
 static inline int64_t wm_display_op(uint64_t op, uintptr_t a, uintptr_t b)
 {
     switch (op) {
     case Q9D_GRID: return grid(a);
     case Q9D_VIEWPORT: return (cell_height << 16) | cell_width;
+    case Q9D_DISPLAY_INFO:
+        if (!screen.pixels || !a || b != sizeof(struct q9a_display_info)) return -1;
+        *(struct q9a_display_info *)a =
+            (struct q9a_display_info){screen.width, screen.height, cell_width, cell_height};
+        return 0;
     case Q9D_BLIT: return a && b == sizeof(struct wm_span) ? blit((void *)a) : -1;
     case Q9D_RASTER: return a && b == sizeof(struct wm_raster) ? raster((void *)a) : -1;
+    case Q9D_WINDOW_BACKDROP:
+        return a && b == sizeof(struct wm_image_span) ? window_backdrop((void *)a) : -1;
+    case Q9D_BACKDROP: return a && b == sizeof(struct wm_backdrop) ? backdrop((void *)a) : -1;
     case Q9D_POINTER: return a && b == sizeof(struct wm_pointer) ? set_pointer((void *)a) : -1;
     default: return -1;
     }

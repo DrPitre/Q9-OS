@@ -20,6 +20,11 @@ int64_t q9a_driver_dispatch(void *state,uint64_t op,uintptr_t a,uintptr_t n)
     if(op==Q9D_MILLIS && station.ready) return station.host.io.millis(station.host.io.context);
     if(op==Q9D_PROBE && station.boot.keyed && station.ready) return -250;
 #ifdef Q9A_WIFI_PROBE
+    if(op==Q9D_WIFI_RESET) {
+        if(!services.mailbox || q9_pi400_radio_off(&services)) return -1;
+        q9_clear_private(&station,sizeof station);
+        return 0;
+    }
     if(op==Q9D_CONTROL && !a && !n) {
         pi400_cancel_join(&station,&services);
         return 0;

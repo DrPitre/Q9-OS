@@ -29,6 +29,14 @@ static uint32_t sign_on;
 #endif
 #include "../../include/q9endian.h"
 #include "../../include/q9init_fields.h"
+#ifdef Q9_REMOTE_CONTROL
+extern int32_t q9_remote_control_service(void);
+#endif
+
+#ifdef Q9_SSH_BOOT
+int q9_ssh_boot_disk(void);
+void q9_ssh_boot(void);
+#endif
 
 #ifndef Q9_STARTUP_PATH
 #define Q9_STARTUP_PATH "/dd/startup"
@@ -167,6 +175,9 @@ static int32_t sysgo_run(int run_once)
 #elif defined(Q9_DEFAULT_DISK)
     if (alias("/dd", Q9_DEFAULT_DISK)) return 1;
 #endif
+#ifdef Q9_SSH_BOOT
+    const int ssh_disk_ready = !run_once && !q9_ssh_boot_disk();
+#endif
     /* I$ChgDir selects data or execution context from the access mode. The
        directory attribute belongs to I$Open, not this service. */
     (void)q9_chgdir("/dd", Q9_UPDATE);
@@ -229,6 +240,12 @@ static int32_t sysgo_run(int run_once)
     }
     if (report > 2) q9_close(report);
 #endif
+#ifdef Q9_SSH_BOOT
+    if (ssh_disk_ready) q9_ssh_boot();
+#endif
+#ifdef Q9_REMOTE_CONTROL
+    if (!run_once) (void)q9_fork("sysgo", "studio", sizeof("studio"), 3U);
+#endif
     for (;;) {
         int32_t pid = q9_fork_load("q9sh", "", 1U, 3U);
         if (pid < 0) {
@@ -268,6 +285,10 @@ int32_t q9_main(void *state, const Q9X_ForkParam *fp)
 #if UINTPTR_MAX > 0xFFFFFFFFu
 int32_t q9_main_native(const char *params, uint32_t size)
 {
+#ifdef Q9_REMOTE_CONTROL
+    if (params && size == sizeof("studio") && !params[size-1] && q9_streq(params, "studio"))
+        return q9_remote_control_service();
+#endif
     return sysgo_run(run_once_requested(params, size));
 }
 #endif

@@ -26,9 +26,14 @@ struct ahci {
     struct q9_slice slice;
 };
 enum { AHCI_OK, AHCI_ABSENT, AHCI_FAILED };
+/* Read the padded printable ATA serial from the latest IDENTIFY response. */
+void ahci_serial(const struct ahci *,char [20]);
 int ahci_start(struct ahci *);
 int ahci_read(struct ahci *, uint64_t, void *);
 int ahci_select_q9(struct ahci *);
 int ahci_stop(struct ahci *);
 int64_t ahci_driver(void *, uint64_t, uintptr_t, uintptr_t);
+#ifdef Q9_AHCI_EFI_INSTALL
+int ahci_install_io(struct ahci *, uint64_t, unsigned, uint8_t *, int);
+#endif
 #endif

@@ -77,18 +77,18 @@ static void cancel_remote(struct state *s,struct process_paths *p)
 /* The attached drive that owns a backend, or 0 for the console backend. */
 static struct remote_device *remote_of(struct state *s,const Q9IOMAN_BackendOps *backend)
 {
-    for(unsigned int i=0;i<s->remote_count;i++)
-        if(s->remotes[i].attached && backend==&s->remotes[i].backend) return &s->remotes[i];
+    for(struct remote_device *r=s->remotes;r;r=r->next)
+        if(backend==&r->backend) return r;
     return 0;
 }
 /* The attached drive whose device name or alias starts the resolved path name, or 0. */
 static int same_device(const char *, const char *);
 static struct remote_device *remote_named(struct state *s,const char *name)
 {
-    for(unsigned int i=0;i<s->remote_count;i++)
-        if(s->remotes[i].attached && same_device(s->remotes[i].name,name)) return &s->remotes[i];
-    for(unsigned int i=0;i<Q9A_REMOTE_DEVICES;i++)
-        if(s->aliases[i].device && same_device(s->aliases[i].name,name)) return s->aliases[i].device;
+    for(struct remote_device *r=s->remotes;r;r=r->next)
+        if(same_device(r->name,name)) return r;
+    for(struct remote_alias *a=s->aliases;a;a=a->next)
+        if(same_device(a->name,name)) return a->device;
     return 0;
 }
 /* The path name with the drive's own device name in front: managers such as RFM accept only
@@ -148,18 +148,16 @@ static void remote_poll(void *ctx)
         while(s->pipe.notification(s->pipe_state,&pid,&signal))
             if(s->deps.send_signal) (void)s->deps.send_signal(pid,signal);
     }
-    for(unsigned int i=0;i<s->remote_count;i++) {
-        struct remote_device *r=&s->remotes[i];
-        if(r->attached) { flush_closes(r);r->ops.poll(r->manager_state); }
+    for(struct remote_device *r=s->remotes;r;r=r->next) {
+        flush_closes(r);r->ops.poll(r->manager_state);
     }
 }
 /* An interrupt may belong to any attached drive; it is handled if one of them claims it. */
 static int remote_interrupt(void *ctx,uint32_t id)
 {
     struct state *s=ctx;int handled=0;
-    for(unsigned int i=0;i<s->remote_count;i++) {
-        struct remote_device *r=&s->remotes[i];
-        if(r->attached && r->ops.interrupt(r->manager_state,id)) handled=1;
+    for(struct remote_device *r=s->remotes;r;r=r->next) {
+        if(r->ops.interrupt(r->manager_state,id)) handled=1;
     }
     return handled;
 }

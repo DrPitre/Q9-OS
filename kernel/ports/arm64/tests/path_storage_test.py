@@ -61,6 +61,61 @@ static void snapshot(struct state *s,uint32_t pid,const char *data,const char *e
  assert(!dispatch(s,&r) && !strcmp(dirs.data,data) && !strcmp(dirs.execution,exec));
  assert(!dirs.data[255] && !dirs.execution[255]);
 }
+static void growth(const struct q9a_io_dependencies *deps)
+{
+ struct state s;
+ struct q9a_io_ops io;
+ assert(!q9a_ioman_start(&s,sizeof(s),deps,&io));
+ struct remote_device *first=0;
+ for(unsigned i=0;i<12;i++) {
+  char name[16];
+  snprintf(name,sizeof(name),"/disk%u",i);
+  struct remote_device *r=new_remote(&s,name);
+  assert(r);
+  r->backend.open=open_dir;
+  r->backend.close=close_dir;
+  assert(!q9ioman_register_backend(&s.manager,r->name,&r->backend,&s));
+  if(!first) first=r;
+  r->next=s.remotes;
+  s.remotes=r;
+ }
+ Q9IOMAN_u16 path;
+ assert(!q9ioman_open_resolved(&s.manager,"/disk0/file",1,&path));
+ size_t initial=q9ioman_backend_capacity(&s.manager);
+ for(size_t i=12;i<2*initial+1;i++) {
+  char name[24];
+  snprintf(name,sizeof(name),"/alias%zu",i);
+  if(i==initial) {
+   size_t before=used;
+   fail_after=1;
+   assert(register_alias(&s,first,name)==-Q9_ERR_MEMFUL && used==before);
+   assert(!remote_named(&s,name) && q9ioman_backend_capacity(&s.manager)==initial);
+   fail_after=-1;
+  }
+  assert(!register_alias(&s,first,name));
+  assert(remote_named(&s,name)==first);
+ }
+ assert(q9ioman_backend_capacity(&s.manager)==4*initial);
+ assert(remote_named(&s,"/disk0/file")==first && remote_of(&s,&first->backend)==first);
+ assert(s.paths[path-1].backend==&first->backend);
+ assert(q9ioman_unregister_backend(&s.manager,"/disk0")==Q9IOMAN_E_BUSY);
+ assert(!q9ioman_close(&s.manager,path));
+ while(s.aliases) {
+  struct remote_alias *a=s.aliases;
+  s.aliases=a->next;
+  assert(!q9ioman_unregister_backend(&s.manager,a->name));
+  release(a,sizeof(*a));
+ }
+ while(s.remotes) {
+  struct remote_device *r=s.remotes;
+  s.remotes=r->next;
+  assert(!q9ioman_unregister_backend(&s.manager,r->name));
+  release(r,sizeof(*r));
+ }
+ release(q9ioman_backends(&s.manager),q9ioman_backend_capacity(&s.manager)*sizeof(*s.manager.registry));
+ assert(!used);
+ puts("PASS dynamic IOMan: 12 stable attachments, two registry growths, OOM rollback, and open path survival");
+}
 int main(void) {
  struct state s;struct q9a_io_ops io;
  struct q9a_io_dependencies deps={.allocate=allocate,.release=release,.path_limit=64,.link_module=no_link,.unlink_module=no_unlink};
@@ -70,9 +125,9 @@ int main(void) {
  struct process_paths *parent=find(&s,1),*child=find(&s,2);
  assert(parent->directories[0]==child->directories[1] && parent->directories[0]->references==4);
  snapshot(&s,2,"/dd","/dd");
- s.remotes[0].attached=1;strcpy(s.remotes[0].name,"/dd");
- s.remotes[0].backend=(Q9IOMAN_BackendOps){.open=open_dir,.close=close_dir};
- assert(!q9ioman_register_backend(&s.manager,"/dd",&s.remotes[0].backend,&s));
+ struct remote_device drive={.name="/dd",.backend={.open=open_dir,.close=close_dir}};
+ s.remotes=&drive;
+ assert(!q9ioman_register_backend(&s.manager,"/dd",&drive.backend,&s));
  struct q9a_io_request r={.service=Q9A_I_CHDIR,.pid=2,.buffer=(uintptr_t)"/dd/child",.token=10};
  fail=1;assert(dispatch(&s,&r)==-207 && !opens && !child->chdir_name);fail=0;
  snapshot(&s,2,"/dd","/dd");
@@ -99,10 +154,11 @@ int main(void) {
  assert(fork_process(&s,4,0,"relative",0)==-215 && !find(&s,4) && used==unchanged);
  exit_process(&s,3);assert(used==s.process_capacity*sizeof(*s.processes));
  release(s.processes,used);assert(!used);
+ growth(&deps);
  printf("PASS directory storage: per-process record %zu bytes, shared sized strings, independent changes, cancellation, OOM and exit cleanup; ASan/UBSan\n",sizeof(struct process_paths));
  return 0;
 }
 ''')
 subprocess.run([os.environ.get('Q9A_HOST_CC','cc'),'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',
- '-I'+str(root),'-I'+str(root.parents[1]/'native'),'-I'+str(root.parents[1]/'core'),'-I'+str(repo),str(source),str(repo/'ioman/core/q9ioman.c'),'-o',str(out/'check')],check=True)
+ '-I'+str(root),'-I'+str(root.parents[1]/'native'),'-I'+str(root.parents[1]/'core'),'-I'+str(repo),'-I'+str(repo/'include'),str(source),str(repo/'ioman/core/q9ioman.c'),'-o',str(out/'check')],check=True)
 subprocess.run([str(out/'check')],check=True)

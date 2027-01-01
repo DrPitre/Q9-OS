@@ -6,18 +6,19 @@
 #include "../../include/q9io_abi.h"
 #include "../../include/q9block_manager.h"
 #include "../../include/q9directory.h"
+#include "../../driver/block/common/gpt.h"
 #include "vendor/ff.h"
 #include "vendor/diskio.h"
 static struct q9_block_manager_config config;
 static FATFS volume;
 static uint64_t partition_start;
-static uint32_t partition_sectors;
+static uint32_t partition_sectors,media_generation;
 static unsigned configured,mounted,broken;
 /* Per-volume, serialized by IOMan. No references to a caller or path survive. */
 static struct { uint32_t next, available; } space_scan;
 static struct path {
     unsigned mode,used;
-    uint32_t position,index;
+    uint32_t position,index,generation;
     char name[256];
     unsigned char record[32];
     union { FIL file; DIR dir; } object;
@@ -42,10 +43,17 @@ static int error(FRESULT r)
     default:return -244;
     }
 }
+static int removable(void)
+{ return config.partition==Q9_BLOCK_MANAGER_REMOVABLE; }
+
 static int block(uint64_t op,uint64_t sector,void *buffer)
 {
+    if(config.partition==Q9_BLOCK_MANAGER_ESP)
+        op=op==Q9D_BLOCK_READ?Q9D_ESP_READ:Q9D_ESP_WRITE;
     struct q9a_block_read r={sector,buffer};
-    int n=(int)q9a_driver_call(&config.block,op,(uintptr_t)&r,sizeof(r));
+    struct q9a_removable_read media={r,media_generation};
+    int n=removable()?(int)q9a_driver_call(&config.block,op,(uintptr_t)&media,sizeof(media)):
+                      (int)q9a_driver_call(&config.block,op,(uintptr_t)&r,sizeof(r));
     if(n) broken=1;
     return n;
 }
@@ -73,7 +81,8 @@ DRESULT disk_ioctl(BYTE drive,BYTE command,void *buffer)
 {
     if(disk_status(drive)) return RES_NOTRDY;
     if(command==CTRL_SYNC) {
-        if(q9a_driver_call(&config.block,Q9D_BLOCK_SYNC,0,0)) { broken=1;return RES_ERROR; }
+        unsigned op=config.partition==Q9_BLOCK_MANAGER_ESP?Q9D_ESP_SYNC:Q9D_BLOCK_SYNC;
+        if(q9a_driver_call(&config.block,op,0,0)) { broken=1;return RES_ERROR; }
         return RES_OK;
     }
     if(!buffer) return RES_PARERR;
@@ -83,30 +92,71 @@ DRESULT disk_ioctl(BYTE drive,BYTE command,void *buffer)
     else return RES_PARERR;
     return RES_OK;
 }
+static int refresh_media(void)
+{
+    int64_t current=q9a_driver_call(&config.block,Q9D_BLOCK_MEDIA,0,0);
+    uint32_t generation=current>0 && current<=UINT32_MAX?(uint32_t)current:0;
+    if(generation!=media_generation) {
+        (void)f_mount(NULL,"",0);
+        memset(&space_scan,0,sizeof(space_scan));
+        partition_start=partition_sectors=0;
+        mounted=broken=0;
+        media_generation=generation;
+    }
+    return generation?0:-246;
+}
+
+static int fat32_partition(const unsigned char *p,uint64_t sectors,uint32_t *start,uint32_t *count)
+{
+    *start=little32(p+8);*count=little32(p+12);
+    return (p[4]==0xb || p[4]==0xc) && *start && *count && (uint64_t)*start+*count<=sectors;
+}
+
+static int read_gpt_sector(void *context,uint64_t sector,void *buffer)
+{
+    (void)context;
+    return block(Q9D_BLOCK_READ,sector,buffer);
+}
+
 static int mount_volume(void)
 {
     if(!configured) return -246;
     if(broken) return -244;
     if(mounted) return 0;
     struct q9a_block_info info;
-    if(q9a_driver_call(&config.block,Q9D_BLOCK_INFO,(uintptr_t)&info,sizeof(info))) return -246;
+    unsigned op=config.partition==Q9_BLOCK_MANAGER_ESP?Q9D_ESP_INFO:Q9D_BLOCK_INFO;
+    if(q9a_driver_call(&config.block,op,(uintptr_t)&info,sizeof(info))) return -246;
     if(info.sector_size!=512 || info.sectors<2) return -249;
     if(info.read_only) config.mode&=~2U;
     unsigned char boot[512];
     if(block(Q9D_BLOCK_READ,0,boot)) return -244;
     if(boot[510]!=0x55 || boot[511]!=0xaa) return -249;
     uint32_t start=0,count;
-    if(config.partition==Q9_BLOCK_MANAGER_VOLUME) {
+    if(config.partition==Q9_BLOCK_MANAGER_VOLUME || config.partition==Q9_BLOCK_MANAGER_ESP) {
         if(info.sectors>UINT32_MAX) return -249;
         count=(uint32_t)info.sectors;
-    } else {
-        const unsigned char *p=boot+446+16*(config.partition-1);
-        start=little32(p+8);count=little32(p+12);
-        if((p[4]!=0xb && p[4]!=0xc) || !start || !count || (uint64_t)start+count>info.sectors) return -249;
-        if(block(Q9D_BLOCK_READ,start,boot)) return -244;
-    }
-    /* Expose only a validated primary FAT32 partition, never the whole card.
-     * FatFs then checks FAT capacity, cluster counts and root layout itself. */
+    } else if(removable()) {
+        if(info.sectors>UINT32_MAX) return -249;
+        count=(uint32_t)info.sectors;
+        if(boot[450]==0xee) {
+            struct q9_slice slice;
+            /* Microsoft Basic Data first, then a standalone EFI System Partition. */
+            if(q9_find_gpt_slice(read_gpt_sector,NULL,info.sectors,
+                                 UINT64_C(0x4772b9e5ebd0a0a2),UINT64_C(0xc79926b7b668c087),0,&slice) &&
+               q9_find_esp(read_gpt_sector,NULL,info.sectors,&slice)) return -249;
+            start=(uint32_t)slice.start;count=(uint32_t)slice.count;
+        } else if(little16(boot+11)!=512 || little16(boot+22) || !little32(boot+36)) {
+            for(unsigned i=0;i<4;i++) {
+                uint32_t candidate,size;
+                if(!fat32_partition(boot+446+16*i,info.sectors,&candidate,&size)) continue;
+                if(start) return -249;
+                start=candidate;count=size;
+            }
+            if(!start) return -249;
+        }
+    } else if(!fat32_partition(boot+446+16*(config.partition-1),info.sectors,&start,&count)) return -249;
+    if(start && block(Q9D_BLOCK_READ,start,boot)) return -244;
+    /* FatFs also checks FAT capacity, cluster counts and root layout. */
     uint32_t total=little32(boot+32),fat=little32(boot+36);
     unsigned reserved=little16(boot+14),spc=boot[13],fats=boot[16];
     if(boot[510]!=0x55 || boot[511]!=0xaa || little16(boot+11)!=512 ||
@@ -172,17 +222,18 @@ static int pathname(const char *input,char out[256])
     if(!input) return -215;
     unsigned i=0;while(config.device[i]) { if(input[i]!=config.device[i]) return -215;i++; }
     if(input[i] && input[i]!='/') return -215;
+    unsigned n=0;
     /* Optional logical root for builds sharing a FAT boot partition. */
 #ifdef Q9_FAT_ROOT
     static const char root[]=Q9_FAT_ROOT;
     _Static_assert(sizeof(root)>1 && sizeof(root)<255,"invalid FAT root length");
-    unsigned n=sizeof(root)-1;
-    memcpy(out,root,sizeof(root));
-    if(!input[i] || (input[i]=='/' && !input[i+1])) return 0;
-#else
-    if(!input[i]) { out[0]='/';out[1]=0;return 0; }
-    unsigned n=0;
+    if(!removable()) {
+        n=sizeof(root)-1;
+        memcpy(out,root,sizeof(root));
+        if(!input[i] || (input[i]=='/' && !input[i+1])) return 0;
+    }
 #endif
+    if(!input[i]) { out[0]='/';out[1]=0;return 0; }
     do {
         unsigned char c=(unsigned char)input[i++];
         if(n==255 || (c && (c<32 || c>126 || c==':' || c=='\\'))) return -215;
@@ -218,11 +269,12 @@ static int open_path(unsigned id,const char *name,unsigned mode,uint32_t permiss
 {
     if(id>=32 || paths[id].used) return -201;
     unsigned allowed=mode&0x100?(0x2100U|0x10U|0x20U|0x40U|7U):(0x80U|0x40U|7U);
-    if(mode&~allowed || ((mode&Q9A_MODE_DIR)&&(mode&2))) return -Q9_ERR_BMODE;
+    /* Directory update handles allow metadata operations such as rename. */
+    if(mode&~allowed || ((mode&Q9A_MODE_DIR)&&(mode&3)==2)) return -Q9_ERR_BMODE;
     if((mode&2) && !(config.mode&2)) return -214;
     struct path *p=&paths[id];memset(p,0,sizeof(*p));
     int n=pathname(name,p->name);if(n) return n;
-    for(unsigned i=0;i<32;i++) if(paths[i].used && same_name(paths[i].name,p->name) &&
+    for(unsigned i=0;i<32;i++) if(paths[i].used && paths[i].generation==media_generation && same_name(paths[i].name,p->name) &&
         ((mode|paths[i].mode)&Q9A_MODE_SHARE)) return -253;
     FRESULT r;
     if(mode&Q9A_MODE_DIR) r=f_opendir(&p->object.dir,p->name);
@@ -236,7 +288,7 @@ static int open_path(unsigned id,const char *name,unsigned mode,uint32_t permiss
         r=f_open(&p->object.file,p->name,access);
     }
     if(r) return error(r);
-    p->used=1;p->mode=mode;
+    p->used=1;p->mode=mode;p->generation=media_generation;
     if(!(mode&Q9A_MODE_DIR) && (mode&0x100)) {
         if(mode&Q9A_MODE_SIZE) {
             r=f_lseek(&p->object.file,initial);
@@ -264,21 +316,24 @@ static int rename_leaf(const char *parent,const char *leaf,char out[256])
     if(i==64 || n+i+2>256) return -215;
     memcpy(out,parent,n);if(n>1) out[n++]='/';memcpy(out+n,leaf,i+1);return 0;
 }
-static int rename_file(struct path *p,const struct q9a_rename *r)
+static int rename_entry(struct path *p,const struct q9a_rename *r)
 {
     char old[256],next[256];FILINFO info;
     if(!(p->mode&Q9A_MODE_DIR)) return -Q9_ERR_BMODE;
     int n=rename_leaf(p->name,r->old_name,old);if(n) return n;
     n=rename_leaf(p->name,r->new_name,next);if(n) return n;
     FRESULT f=f_stat(old,&info);if(f) return error(f);
-    if(info.fattrib&AM_DIR) return -Q9_ERR_BMODE;
+    /* Permit correcting directory case without changing the logical path. */
+    if((info.fattrib&AM_DIR) && !same_name(old,next)) return -Q9_ERR_BMODE;
     /* FatFs refuses overwrite and refuses renaming an open file. */
     return error(f_rename(old,next));
 }
 static int close_path(unsigned id)
 {
     if(id>=32 || !paths[id].used) return -201;
-    struct path *p=&paths[id];FRESULT r=p->mode&Q9A_MODE_DIR?f_closedir(&p->object.dir):f_close(&p->object.file);
+    struct path *p=&paths[id];
+    if(removable() && (p->generation!=media_generation || broken)) { p->used=0;return 0; }
+    FRESULT r=p->mode&Q9A_MODE_DIR?f_closedir(&p->object.dir):f_close(&p->object.file);
     /* A failed sync must be reported. No more writes are allowed after a disk
      * error, even if the caller retries through another open path. */
     p->used=0;return error(r);
@@ -340,11 +395,15 @@ static int dir_info(struct path *p,uint32_t id,FILINFO *info)
 }
 static int run(struct q9a_rfm_job *j)
 {
-    int n=mount_volume();if(n) return n;
-    if(j->operation==Q9R_OPEN) return open_path(j->path,j->name,j->mode,j->permissions,j->initial_size);
+    int n=removable()?refresh_media():mount_volume();
+    if(n && !removable()) return n;
+    if(j->operation==Q9R_CLOSE) return close_path(j->path);
     if(j->operation==Q9R_CLOSE_MASK) {
         int result=0;for(unsigned i=0;i<32;i++) if((j->value&(1U<<i)) && paths[i].used) { n=close_path(i);if(n) result=n; }return result;
     }
+    if(n) return n;
+    n=mount_volume();if(n) return n;
+    if(j->operation==Q9R_OPEN) return open_path(j->path,j->name,j->mode,j->permissions,j->initial_size);
     if(j->operation==Q9R_REMOVE || j->operation==Q9R_MKDIR) {
         if(!(config.mode&2)) return -214;
         char name[256];n=pathname(j->name,name);if(n) return n;
@@ -359,8 +418,8 @@ static int run(struct q9a_rfm_job *j)
     }
     if(j->path>=32 || !paths[j->path].used) return -201;
     struct path *p=&paths[j->path];FILINFO info;
+    if(p->generation!=media_generation) return -246;
     switch(j->operation) {
-    case Q9R_CLOSE:return close_path(j->path);
     case Q9R_READ:case Q9R_READLN:
         if(!(p->mode&Q9A_MODE_DIR) && p->position>f_size(&p->object.file)) return 0;
         n=read_path(p,j->data,j->count,j->operation==Q9R_READLN);
@@ -420,7 +479,7 @@ static int run(struct q9a_rfm_job *j)
         if(!(config.mode&2)) return -214;
         if(j->argument==Q9A_SS_RENAME) {
             if(j->count!=sizeof(struct q9a_rename)) return -225;
-            return rename_file(p,(const struct q9a_rename *)j->data);
+            return rename_entry(p,(const struct q9a_rename *)j->data);
         }
         if(j->argument==Q9A_SS_ATTR) {
             if(j->value&~0x8777U) return -Q9_ERR_BMODE;
@@ -443,12 +502,15 @@ int64_t q9a_driver_dispatch(void *data,uint64_t operation,uintptr_t a,uintptr_t 
     if(operation==Q9D_START) {
         if(configured || !a || b!=sizeof(config)) return -1;
         const struct q9_block_manager_config *c=(const struct q9_block_manager_config *)a;
-        if(c->abi!=Q9_BLOCK_MANAGER_ABI || c->partition<1 || (c->partition>4 && c->partition!=Q9_BLOCK_MANAGER_VOLUME) || !c->mode || c->mode>3 ||
+        if(c->abi!=Q9_BLOCK_MANAGER_ABI || c->partition<1 ||
+           (c->partition>4 && c->partition!=Q9_BLOCK_MANAGER_VOLUME && c->partition!=Q9_BLOCK_MANAGER_ESP && c->partition!=Q9_BLOCK_MANAGER_REMOVABLE) || !c->mode || c->mode>3 ||
            c->device[0]!='/' || !c->block.entry) return -1;
         unsigned i;for(i=1;i<33 && c->device[i];i++)
             if((c->device[i]<'a'||c->device[i]>'z') && (i==1 || c->device[i]<'0' || c->device[i]>'9')) return -1;
         if(i<2 || i==33) return -1;
-        config=*c;configured=1;return 0;
+        config=*c;
+        if(removable()) config.mode=1;
+        configured=1;return 0;
     }
     if(operation==Q9D_FILE_JOB) {
         if(!a || b!=sizeof(struct q9a_rfm_job)) return -1;

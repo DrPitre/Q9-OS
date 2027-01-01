@@ -20,8 +20,9 @@ static int report_device(struct state *s,const struct q9a_io_request *r)
     if (kind!=2 && !q9a_desc_name(out->driver,v->image,q9a_read32(c+20),v->entry+72,v->name))
         return -205;
     out->selector=kind==0 && q9a_read32(c+32)!=0;
-    for (unsigned i=0;i<Q9IOMAN_BACKEND_CAPACITY;i++) {
-        const char *prefix=s->manager.backends[i].prefix;
+    const Q9IOMAN_BackendRegistration *backends=q9ioman_backends(&s->manager);
+    for (size_t i=0;i<q9ioman_backend_capacity(&s->manager);i++) {
+        const char *prefix=backends[i].prefix;
         if (prefix && same_text(prefix,out->name)) { out->active=1; break; }
     }
     struct console_device *console=console_named(s,out->name);

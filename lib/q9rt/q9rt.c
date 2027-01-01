@@ -21,6 +21,7 @@
 #include "q9iosvc_32.h"
 #include "q9k_svcnum.h"
 #include "q9k_module.h"
+#include "../../include/q9io_abi.h"
 
 #pragma GCC visibility push(hidden)
 
@@ -152,9 +153,13 @@ int32_t q9_read(uint32_t path, void *buf, uint32_t count)
     return err != 0U ? -(int32_t)err : (int32_t)q9_getle32(b, Q9_IO_READ_COUNT);
 }
 
-/* An intercept enters with a saved frame and returns via Q$RTE. */
-static void prompt_intercept(void)
+/* Q$Icpt supplies the signal in the first argument register, EAX on x86. */
+#if defined(__i386__)
+__attribute__((regparm(1)))
+#endif
+static void prompt_intercept(uint32_t code)
 {
+    if (code == Q9A_S_QUIT) q9_exit(code);
     uint8_t block[Q9X_PB_MAXSIZE];
     pb_init(block,sizeof(block),Q9_SVC_RTE,1,sizeof(block));
     q9rt_syscall(block);

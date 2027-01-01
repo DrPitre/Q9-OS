@@ -5,6 +5,10 @@
 #include "boot_fat.h"
 #include <string.h>
 
+#ifndef Q9_SATA_BOOT_PORT
+#define Q9_SATA_BOOT_PORT 0
+#endif
+
 static struct ahci disk;
 static uint8_t dma[AHCI_BYTES] __attribute__((aligned(1024)));
 static FATFS fs;
@@ -46,7 +50,7 @@ static unsigned read_file(const char *name, void *data, unsigned limit)
 
 unsigned sata_boot_read(void *data, unsigned limit, q9_boot_accept accept, void *ctx, int *backup)
 {
-    if (bind_ahci_host(&disk, 0, dma)) return 0;
+    if (bind_ahci_host(&disk, Q9_SATA_BOOT_PORT, dma)) return 0;
     unsigned size = 0;
     reads_left = 4096 + limit / 512;
     if (!ahci_start(&disk) && !ahci_select_q9(&disk)) {

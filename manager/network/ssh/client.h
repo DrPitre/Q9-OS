@@ -5,3 +5,4 @@
 int q9_ssh_client(const char *args,unsigned length);
 
 int q9_ssh_identity(int generate);
+int q9_ssh_host_keygen(void);

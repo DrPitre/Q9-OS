@@ -5,7 +5,7 @@
 static inline int valid_preset(const struct q9_scf_preset *r)
 {
     if (!r || r->length > 254 || r->cursor > r->length ||
-        (r->breaks & ~((1U<<9)|(1U<<14)|(1U<<16)))) return 0;
+        (r->breaks & ~Q9_SCF_SHELL_BREAKS)) return 0;
     for (unsigned i=0; i<r->length; ++i)
         if ((unsigned char)r->text[i]<32 || (unsigned char)r->text[i]>=127) return 0;
     return 1;

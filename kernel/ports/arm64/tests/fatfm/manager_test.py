@@ -17,7 +17,7 @@ if __name__=='__main__':
             *[str(root/p) for p in ['kernel/ports/arm64/tests/fatfm/manager_test.c','manager/fatfm/fatfm.c','manager/fatfm/vendor/ff.c','manager/fatfm/vendor/ffunicode.c']],'-o',str(exe)],check=True,env=env)
         before=disk_image();disk.write_bytes(before)
         for mode in ['bad-partition','bad-bpb','oversize','bad-fat','hint-valid','hint-zero','hint-invalid',
-                     'hint-signature','hint-dirty','changed','readonly','write-error','normal','verify']:
+                     'hint-signature','hint-dirty','changed','removable','readonly','write-error','normal','verify']:
             subprocess.run([str(exe),str(disk),mode],check=True)
         after=disk.read_bytes()
         assert after[:first*512]==before[:first*512] and after[(first+total)*512:]==before[(first+total)*512:]

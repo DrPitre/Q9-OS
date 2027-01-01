@@ -36,7 +36,7 @@ def test(image, firmware, work, netboot=None, boot_host=None):
         try:
             boot = exchange(vm, timeout=60)
             assert b"GOP active 1024x768" in boot, boot
-            assert b"Q9 kernel initialized on Mac Pro 1,1" in boot, boot
+            assert b"Q9-OS/x86-64 0.2" in boot, boot
             if netboot is True:
                 assert b"Fetching Q9 from the Mac Studio" in boot, boot
                 assert b"Ethernet boot unavailable" not in boot, boot

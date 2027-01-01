@@ -5,7 +5,7 @@
 
 /* Character spans are consumed synchronously. No pointers survive a blit. */
 enum { WM_COLS = 128, WM_ROWS = 48, WM_BASE = 20, WM_COUNT = Q9_WINDOW_COUNT, WM_ACROSS = 5, WM_DOWN_COUNT = 4 };
-enum { WM_WIDTH = 320, WM_HEIGHT = 200 };
+enum { WM_WIDTH = 320, WM_HEIGHT = 200, WM_WIDE_WIDTH = 640, WM_WIDE_HEIGHT = 240 };
 enum { WM_LABEL_WIDTH = 8, WM_LABEL_HEIGHT = 12, WM_LABEL_CAPACITY = 512 };
 /* Share the exact integer letterboxing rules between input and rendering. */
 static inline void wm_fit_canvas(unsigned width, unsigned height, unsigned *vw, unsigned *vh)
@@ -36,6 +36,13 @@ struct wm_raster {
     const struct wm_label *labels;
     unsigned label_count;
     struct wm_font_view label_font;
+    unsigned source_width, source_height;
+};
+/* A desktop image is borrowed synchronously and clipped to exposed pixels. */
+struct wm_backdrop {
+    const uint8_t *rgb;
+    unsigned width, height;
+    struct wm_clip clip;
 };
 struct wm_cell {
     uint8_t glyph, attr, style;
@@ -55,14 +62,21 @@ struct wm_span {
     unsigned cursor; /* zero for underline, otherwise 1 + font character */
     struct wm_clip clip;
 };
+/* The RGB image is sampled over the pane, independent of the repaint clip. */
+struct wm_image_span {
+    struct wm_span text;
+    const uint8_t *rgb;
+    unsigned width, height;
+    struct wm_clip pane;
+};
 enum { WM_UNDERLINE = 1, WM_CURSOR = 2, WM_BLINK = 4, WM_BOLD = 128 };
 /* The compositor resolves text blink before sending cells to the renderer.
  * On a rendered span, that bit identifies shaded frame cells. */
-enum { WM_FRAME_CHROME = WM_BLINK };
+enum { WM_FRAME_CHROME = WM_BLINK, WM_FRAME_TEXT = WM_UNDERLINE };
 /* Frame cells use 8×16 pixel art independent of the terminal font. */
 enum { WM_FRAME_ICON = 8, WM_FRAME_BOTTOM = 16, WM_FRAME_LEFT = 32, WM_FRAME_RIGHT = 64 };
 #define WM_FRAME (WM_FRAME_ICON | WM_FRAME_BOTTOM | WM_FRAME_LEFT | WM_FRAME_RIGHT)
-enum { WM_ICON_ACTIVE, WM_ICON_CLOSE, WM_ICON_PENDING, WM_ICON_MINIMIZE };
+enum { WM_ICON_ACTIVE, WM_ICON_CLOSE, WM_ICON_PENDING, WM_ICON_MINIMIZE, WM_ICON_MAXIMIZE, WM_ICON_RESTORE, WM_ICON_MORE };
 /* Q9D_STATUS reports the zero-based keyboard destination and its working area. */
 struct wm_status { unsigned focus, columns, rows, graphics; };
 
@@ -86,7 +100,7 @@ enum {
     WM_TEXT,
     WM_MOSAIC,
     WM_CASCADE,
-    WM_SWITCH, WM_BACK,
+    WM_SWITCH, WM_BACK, WM_OPEN_FILES, WM_OPEN_APPS,
     WM_F1
 };
 #endif

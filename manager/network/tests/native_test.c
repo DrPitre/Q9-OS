@@ -10,11 +10,12 @@
 #include "../common/tcp.h"
 extern int64_t q9a_driver_dispatch(void *,uint64_t,uintptr_t,uintptr_t);
 static uint32_t tick;
-static unsigned connected=1;
+static unsigned connected=1,resets;
 static int64_t radio(void *ctx,uint64_t op,uintptr_t a,uintptr_t n)
 {
     if(op==Q9D_MILLIS) return ++tick;
     if(op==Q9D_CONNECTED) return connected;
+    if(op==Q9D_WIFI_RESET) { connected=0;resets++;return 0; }
     if(op==Q9D_NET_MTU) return 480;
     if(op==Q9D_NET_RX_BURST) return 1;
     if(op==Q9D_STATUS && n==6) { memcpy((void *)a,(uint8_t[]){2,0,0,0,0,1},6);return 0; }
@@ -69,6 +70,7 @@ static void wifi_rights(void)
     assert(!io(3,Q9R_OPEN,NULL));
     assert(wifi_control(user,Q9R_SETSTAT,Q9_SS_WIFI_CHUNK,sizeof(struct q9_wifi_chunk))==-Q9_ERR_PERMIT);
     assert(wifi_control(user,Q9R_SETSTAT,Q9_SS_WIFI_PROFILE,Q9_PROFILE_SIZE)==-Q9_ERR_PERMIT);
+    assert(wifi_control(user,Q9R_SETSTAT,Q9_SS_WIFI_RESET,1)==-Q9_ERR_PERMIT && !resets);
     assert(wifi_control(user,Q9R_STATUS,Q9_SS_WIFI_PROFILE,Q9_PROFILE_SIZE)==-Q9_ERR_PERMIT);
     /* The superuser passes the privilege check and reaches the size check. */
     assert(wifi_control(root,Q9R_SETSTAT,Q9_SS_WIFI_CHUNK,1)==-Q9_ERR_PARAM);
@@ -146,7 +148,16 @@ int main(void)
     for(int k=0;k<10;k++) assert(!q9a_driver_dispatch(NULL,Q9D_POLL,0,0));
     sockets();
     wifi_rights();
-    connected=0;
+    const uint32_t root=5;
+    assert(!io(3,Q9R_OPEN,NULL));
+    assert(wifi_control(root,Q9R_SETSTAT,Q9_SS_WIFI_RESET,2)==-Q9_ERR_PARAM);
+    assert(!wifi_control(root,Q9R_SETSTAT,Q9_SS_WIFI_RESET,1) && resets==1);
+    j.op=Q9_GATEWAY;
     assert(io(1,Q9R_WRITE,&j)==-Q9_ERR_NOTRDY);
+    connected=1;
+    assert(io(1,Q9R_WRITE,&j)==sizeof j);
+    for(int k=0;k<12;k++) assert(!q9a_driver_dispatch(NULL,Q9D_POLL,0,0));
+    assert(io(1,Q9R_READ,&j)==sizeof j && j.owner==Q9_PING_DONE);
+    assert(!io(3,Q9R_CLOSE,NULL));
     puts("PASS native netip DHCP, repeated ping, stats, isolation, abandoned query and link down");
 }

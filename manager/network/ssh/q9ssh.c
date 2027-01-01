@@ -9,6 +9,7 @@
 #include "q9pty.h"
 #ifdef Q9_NATIVE_SSH
 #include "abi.h"
+#include "q9bluetooth.h"
 extern int q9_is_system_user(void);
 #endif
 #include "../paramblock/net_install.h"
@@ -18,13 +19,38 @@ static byte received[Q9_BOOT_LIMIT];
 static int socket_fd,interactive,client_left;
 static unsigned unit,io_error;
 static byte io[440];
-static int load(const char *name,byte *p,unsigned limit)
+static int load_checked(const char *name,byte *p,unsigned limit)
 {
     int fd=q9_open(name,Q9_READ);
-    if(fd<0) return 0;
-    uint32_t n=0;
-    int ok=!q9_getstat(fd,Q9A_SS_SIZE,&n) && n && n<=limit && q9_read(fd,p,n)==(int)n;
-    return q9_close(fd) || !ok ? 0:(int)n;
+    if(fd<0) return fd;
+    static byte chunk[256];
+    unsigned used = 0;
+    int status = 0;
+    for (;;) {
+        unsigned size = limit - used;
+        if (size > sizeof(chunk)) size = sizeof(chunk);
+        int count = q9_read(fd, chunk, size ? size : 1);
+        if (count == -Q9_ERR_EOF || !count) break;
+        if (count < 0 || (unsigned)count > size) {
+            status = count < 0 ? count : -Q9_ERR_BMID;
+            break;
+        }
+        memcpy(p + used, chunk, (unsigned)count);
+        used += (unsigned)count;
+    }
+    volatile byte *wipe = chunk;
+    for (unsigned i = 0; i < sizeof(chunk); ++i) wipe[i] = 0;
+    int closed = q9_close(fd);
+    if (closed || status) {
+        memset(p, 0, used);
+        return status ? status : closed;
+    }
+    return (int)used;
+}
+static int load(const char *name, byte *p, unsigned limit)
+{
+    int count = load_checked(name, p, limit);
+    return count < 0 ? 0 : count;
 }
 /* Only a missing file counts as absent. Any other open error does not. */
 static int absent(const char *name)
@@ -272,8 +298,62 @@ static int transmit(WOLFSSH *ssh,void *p,word32 n,void *ctx)
     }
     return WS_CBIO_ERR_TIMEOUT;
 }
+#ifdef Q9_NATIVE_SSH
+static int bluetooth_message(WOLFSSH *ssh, const char *message)
+{
+    byte buffer[16];
+    unsigned size = q9_strlen(message);
+    if (size > sizeof(buffer)) return Q9_ERR_PARAM;
+    memcpy(buffer, message, size);
+    return wolfSSH_stream_send(ssh, buffer, size) == (int)size ? 0 : Q9_ERR_NOTRDY;
+}
+
+/* An authenticated exec channel carries the binary key directly to IOMan.
+ * No shell arguments, terminal echo, or transfer files carry key material. */
+static int bluetooth_unlock(WOLFSSH *ssh, const char *args)
+{
+    if (!q9_is_system_user()) return Q9_ERR_PERMIT;
+    int deliver = q9_streq(args, "deliver");
+    if (!deliver && !q9_streq(args, "status")) return Q9_ERR_PARAM;
+    int path = q9_open(Q9_BT_DEVICE, Q9_READ);
+    if (path < 0) return -path;
+    uint8_t state;
+    int count = q9_read(path, &state, sizeof(state));
+    int close_status = q9_close(path);
+    if (count != sizeof(state) || close_status < 0) return Q9_ERR_NOTRDY;
+    if (state == Q9_BT_VAULT_QUEUED) return bluetooth_message(ssh, "Q9BT1 queued\n");
+    if (state == Q9_BT_VAULT_LOADED) return bluetooth_message(ssh, "Q9BT1 loaded\n");
+    if (state != Q9_BT_VAULT_WAITING) return Q9_ERR_BMID;
+    if (!deliver) return bluetooth_message(ssh, "Q9BT1 waiting\n");
+    path = q9_open(Q9_BT_DEVICE, Q9_WRITE);
+    if (path < 0) return -path;
+    if (bluetooth_message(ssh, "Q9BT1 send\n")) {
+        q9_close(path);
+        return Q9_ERR_NOTRDY;
+    }
+    uint8_t key[Q9_BT_VAULT_KEY_SIZE];
+    unsigned used = 0;
+    for (unsigned tries = 0; tries < 250 && used < sizeof(key); ++tries) {
+        int size = wolfSSH_stream_read(ssh, key + used, sizeof(key) - used);
+        if (size > 0 && (unsigned)size <= sizeof(key) - used) used += (unsigned)size;
+        else if (wolfSSH_get_error(ssh) == WS_WANT_READ) q9_sleep(1);
+        else break;
+    }
+    int written = used == sizeof(key) ? q9_write(path, key, sizeof(key)) : -Q9_ERR_PARAM;
+    volatile uint8_t *wipe = key;
+    for (unsigned i = 0; i < sizeof(key); ++i) wipe[i] = 0;
+    close_status = q9_close(path);
+    if (written < 0) return -written;
+    if (written != sizeof(key) || close_status < 0) return Q9_ERR_NOTRDY;
+    return bluetooth_message(ssh, "Q9BT1 queued\n");
+}
+#endif
+
 static int shell(WOLFSSH *ssh,const char *name,const char *args)
 {
+#ifdef Q9_NATIVE_SSH
+    if (name && q9_streq(name, "btunlock")) return bluetooth_unlock(ssh, args);
+#endif
     if(name && q9_streq(name,"q9sum")) return inventory(ssh,args);
     int pid=0,master=name?q9_pty_program(unit,&pid,name,args):q9_pty_shell(unit,&pid);
     if(name && master<0) return -master;
@@ -323,11 +403,16 @@ static int serve(int resident)
     if(q9_seed(probe,sizeof probe)) {
         q9_putln(2,"SSH requires an entropy device");return Q9_ERR_NOTRDY;
     }
-    struct q9_ssh_identity id={host,keys,load("/dd/SYS/sshhost.der",host,sizeof host),
-        (unsigned)load_keys(keys,sizeof keys)};
-    if(!id.host_size || !id.authorized_size || wolfSSH_Init()) {
-        q9_putln(2,"SSH identity unavailable");return Q9_ERR_NOTRDY;
+    int host_size = load_checked("/dd/SYS/sshhost.der", host, sizeof(host));
+    if (host_size <= 0) {
+        q9_putln(2, "SSH host key unavailable");
+        if (host_size < 0) q9_perr(2, -host_size);
+        return Q9_ERR_NOTRDY;
     }
+    struct q9_ssh_identity id={host,keys,(unsigned)host_size,
+        (unsigned)load_keys(keys,sizeof keys)};
+    if(!id.authorized_size) { q9_putln(2,"SSH authorized keys unavailable");return Q9_ERR_NOTRDY; }
+    if(wolfSSH_Init()) { q9_putln(2,"SSH initialization failed");return Q9_ERR_NOTRDY; }
     WOLFSSH_CTX *ctx=q9_ssh_context(&id);
     memset(host,0,sizeof host);
     if(!ctx) { q9_putln(2,"SSH host key rejected");wolfSSH_Cleanup();return Q9_ERR_NOTRDY; }
@@ -438,6 +523,9 @@ static int session(int fd,int resident)
     return rc;
 }
 
+#ifndef Q9_SSH_MODULE_NAME
+#define Q9_SSH_MODULE_NAME "q9ssh"
+#endif
 static int supervise(void)
 {
     /* A script may be inherited on path zero. Never pin it on FAT. */
@@ -452,7 +540,7 @@ static int supervise(void)
         announced=1;
         while(!lost || pid[0] || pid[1]) {
             for(unsigned i=0;!lost && i<2;i++) if(!pid[i]) {
-                int child=q9_fork("q9ssh",i?"worker1":"worker0",8,4);
+                int child=q9_fork(Q9_SSH_MODULE_NAME,i?"worker1":"worker0",8,4);
                 if(child>0) pid[i]=child;
             }
             if(!pid[0] && !pid[1]) { q9_sleep(100);continue; }

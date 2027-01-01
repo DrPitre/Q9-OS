@@ -5,15 +5,16 @@ from q9build.elf import ELF64, pack_program
 from q9build.wolf import ssh_program_sources
 
 
-def build_server(out, root, port, flags, common, ssl, ssh, sync):
-    folder = out/'objects/q9ssh'
+def build_server(out, root, port, flags, common, ssl, ssh, sync, module='q9ssh'):
+    folder = out/'objects'/module
     folder.mkdir(parents=True, exist_ok=True)
     name = folder/'name.S'
     name.write_text('.section .rodata.module_name,"a"\n.global q9a_module_name\n'
-                    'q9a_module_name: .asciz "q9ssh"\n')
+                    f'q9a_module_name: .asciz "{module}"\n')
     opts = [*flags, '-Oz', '-Wno-error', '-Wno-unused-parameter',
             '-DWOLFSSL_USER_SETTINGS', '-DQ9_NATIVE_SSH', '-DQ9_WOLFSSH_CLIENT',
-            '-DQ9_PLAIN_ARGUMENTS', '-DQ9_NATIVE_DATA_SIZE=4088']
+            '-DQ9_PLAIN_ARGUMENTS', '-DQ9_NATIVE_DATA_SIZE=4088',
+            f'-DQ9_SSH_MODULE_NAME="{module}"']
     opts += ['-I'+str(p) for p in (root/'manager/network/ssh', ssl, ssh, port/'include')]
     objects = []
     for i, source in enumerate([Path('program_start.S'), *common, *ssh_program_sources(root, ssl, ssh),

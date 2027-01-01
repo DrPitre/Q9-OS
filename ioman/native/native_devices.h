@@ -1,36 +1,50 @@
 /* IOMan provides generic module lifetime services. Native instances remain
  * pinned until shutdown; failed STARTs retain storage because DMA may be live. */
 static int native_module(struct state *s,const char *name,unsigned type,uint64_t ceiling,
-                         unsigned start,struct q9a_driver_instance *out)
+                         unsigned start,uint32_t port,struct q9a_driver_instance *out)
 {
     if(!s->deps.instantiate) return -208;
     struct q9a_module_view view={0};
     if(s->deps.link_module(s->deps.module_context,name,type,&view)) return -221;
-    for(unsigned i=0;i<s->native_count;i++) if(s->native[i].module.image==view.image) {
+    for(struct native_device *entry=s->native;entry;entry=entry->next) {
+        if(entry->module.image!=view.image || entry->port!=port) continue;
         s->deps.unlink_module(s->deps.module_context,&view);
-        if(s->native[i].failed) return -205;
-        *out=s->native[i].storage.instance;return 0;
+        if(entry->failed) return -205;
+        *out=entry->storage.instance;
+        return 0;
     }
-    if(s->native_count==sizeof s->native/sizeof s->native[0]) {s->deps.unlink_module(s->deps.module_context,&view);return -207;}
-    unsigned i=s->native_count;
-    int error=s->deps.instantiate(s->deps.module_context,&view,ceiling,&s->native[i].storage);
-    if(error) {s->deps.unlink_module(s->deps.module_context,&view);return error;}
-    s->native[i].module=view;s->native[i].type=type;s->native_count++;
-    *out=s->native[i].storage.instance;
-    if(start && q9a_driver_call(out,Q9D_START,(uintptr_t)&s->deps.services,0)) {
-        s->native[i].failed=1;return -205;
+    struct native_device *entry=s->deps.allocate(sizeof(*entry));
+    if(!entry) {
+        s->deps.unlink_module(s->deps.module_context,&view);
+        return -207;
+    }
+    int error=s->deps.instantiate(s->deps.module_context,&view,ceiling,&entry->storage);
+    if(error) {
+        s->deps.release(entry,sizeof(*entry));
+        s->deps.unlink_module(s->deps.module_context,&view);
+        return error;
+    }
+    entry->module=view;
+    entry->type=type;
+    entry->port=port;
+    entry->next=s->native;
+    s->native=entry;
+    *out=entry->storage.instance;
+    if(start && q9a_driver_call(out,Q9D_START,(uintptr_t)&s->deps.services,port)) {
+        entry->failed=1;
+        return -205;
     }
     return 0;
 }
 static int native_acquire(void *ctx,const char *name,unsigned type,uint64_t ceiling,
                           struct q9a_driver_instance *out)
-{ return native_module(ctx,name,type,ceiling,0,out); }
+{ return native_module(ctx,name,type,ceiling,0,0,out); }
 static int native_quiesce(void *ctx,const struct q9a_driver_instance *keep,size_t count)
 {
     struct state *s=ctx;
-    for(unsigned i=s->native_count;i>0;i--) {
-        if(s->native[i-1].type!=14) continue;
-        struct q9a_driver_instance *instance=&s->native[i-1].storage.instance;
+    for(struct native_device *entry=s->native;entry;entry=entry->next) {
+        if(entry->type!=14) continue;
+        struct q9a_driver_instance *instance=&entry->storage.instance;
         size_t j;for(j=0;j<count;j++)
             if(instance->entry==keep[j].entry && instance->data==keep[j].data) break;
         if(j<count) continue;

@@ -543,7 +543,7 @@ static void pointer_test(void)
     assert(pixels[0][offset_x] == defaults[1]);
     static uint8_t surface[WM_WIDTH * WM_HEIGHT];
     static const uint32_t pal[256] = {0x123456};
-    struct wm_raster r = {0,0,80,24,0,0,80,surface,pal,0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT};
+    struct wm_raster r = {0,0,80,24,0,0,80,surface,pal,0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT,0};
     move_mouse(60,28,0);
     assert(!raster(&r) && pixels[28][offset_x + 80] == 0xffffff);
     move_mouse(20,0,0);
@@ -690,7 +690,7 @@ static void check_scaled_spans(void)
             for (unsigned left=0; left<width; left+=7) {
                 unsigned count=width-left<7 ? width-left : 7;
                 struct wm_raster part = {0,0,width,height,left,row,count,source,colors,
-                                         0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT};
+                                         0,0,WM_WIDTH,WM_HEIGHT,{0},0,0,NULL,0,{0},WM_WIDTH,WM_HEIGHT,0};
                 assert(!raster_cells_span(&part));
             }
         }
@@ -810,6 +810,44 @@ static void wide_canvas_test(void)
     puts("PASS wide canvas retains one-pixel strokes in every column and row");
 }
 
+static void viewport_canvas_test(void)
+{
+    size_t allocated = gp_live;
+    struct window *w = &windows[0];
+    struct rect box = canvas_pixels(w);
+    unsigned scale = canvas_scale();
+    unsigned left = offset_x + box.x, top = offset_y + box.y;
+
+    SEND(0, "\033\161\004");
+    uint32_t size = q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0);
+    assert(size & Q9A_CANVAS_FIXED);
+    assert((size & 65535) == (box.w + scale - 1) / scale);
+    assert(((size & ~Q9A_CANVAS_FIXED) >> 16) == (box.h + scale - 1) / scale);
+    SEND(0, "\033\162\000\121\062\043"); /* Set the canvas background. */
+    SEND(0, "\033\167\000\020\001\004\000\020\001\004\001");
+    SEND(0, "\033\172");
+    uint32_t background = pixel_color(0x513223);
+    assert(pixels[top][left] == background);
+    assert(pixels[top + box.h - 1][left + box.w - 1] == background);
+    assert(pixels[top + 260 * scale][left + 16 * scale] == pixel_color(surfaces[0].palette[1]));
+    assert(pixels[top + 261 * scale][left + 16 * scale] == background);
+
+    --w->box.w;
+    assert(!q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0));
+    gp_fail = 1;
+    SEND(0, "\033\161\004");
+    assert(!q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0));
+    gp_fail = 0;
+    SEND(0, "\033\161\004");
+    assert(q9a_driver_dispatch(0, Q9D_CANVAS_SIZE, 0, 0) & Q9A_CANVAS_FIXED);
+    assert(canvas_scale() == scale);
+    SEND(0, "\033\161\000");
+    ++w->box.w;
+    redraw();
+    assert(gp_live == allocated);
+    puts("PASS viewport canvas edges, 16-bit drawing coordinates, resize and allocation recovery");
+}
+
 int main(int argc, char **argv)
 {
     check_defaults();
@@ -820,6 +858,7 @@ int main(int argc, char **argv)
     assert(!q9a_driver_dispatch(0, Q9D_START, (uintptr_t)&dev, sizeof dev));
     check_size(80, 24);
     wide_canvas_test();
+    viewport_canvas_test();
     check_scaled_spans();
     blink_test();
     assert(argc > 4);

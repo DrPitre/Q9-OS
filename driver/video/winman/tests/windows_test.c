@@ -141,7 +141,7 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
     const uint32_t palette[16] = {0x0000ff, 0xff0000};
     const uint32_t shades[] = {0x0000ff, 0x5500aa, 0xaa0055, 0xff0000};
     struct wm_cell cell = {' ', 1, 0};
-    unsigned slot = width == 30 ? 6 : height == 22 ? 4 : height == 45 ? 5 :
+    unsigned slot = width == 13 ? 7 : width == 30 ? 6 : height == 22 ? 4 : height == 45 ? 5 :
                     width == 8 ? 1 : width == 12 ? 2 : 3;
     assert(display_cell_pixels());
     struct wm_font_view font = font_view(0xc800 + slot);
@@ -193,6 +193,8 @@ static void check_native_font(unsigned columns, unsigned width, unsigned height)
     assert(screen.pixels[(offset_y + height - 1) * screen.pitch + offset_x + width - 1] == palette[0]);
     cell.glyph = ' ';
     cell.style = WM_CURSOR;
+    /* The legacy cursor patterns below assume the existing grid sizes. */
+    if (width == 13) return;
     const unsigned shapes[] = {0xb0, 0xb1, 0xf0};
     for (unsigned i=0; i<3; ++i) {
         span.cursor = shapes[i]+1;
@@ -752,6 +754,16 @@ static void widescreen_test(void)
     puts("PASS 1080p grid and native-resolution console glyphs");
 }
 
+static void console_1680_test(void)
+{
+    static uint32_t native[1050][1688];
+    q9_fb_init(&screen, &native[0][0], 1680, 1050, 1688, 1050, NULL, NULL);
+    grid_cols = grid_rows = 0;
+    check_native_font(0, 13, 21);
+    assert(font_view(0).version == lookup(0xc807)->version);
+    puts("PASS 1680×1050 grid selects the native 13×21 console glyphs");
+}
+
 static void uhd_text_test(void)
 {
     static uint32_t uhd[2160][3848];
@@ -881,7 +893,7 @@ int main(int argc, char **argv)
             assert(windows[id].font == (200 + i) << 8);
         }
     }
-    assert(gp_used == 4 * 173568 + 92160);
+    assert(gp_used == 4 * 173568 + 92160 + 21504);
     screen_mode(40);
     for (unsigned id = 0; id < 4; ++id)
         assert(font_view(windows[id].font).version == lookup(((200 + id) << 8) + 3)->version);
@@ -894,7 +906,7 @@ int main(int argc, char **argv)
             kill_buffer((200 + id) << 8);
         }
     }
-    assert(gp_used == 173568 + 92160);
+    assert(gp_used == 173568 + 92160 + 21504);
     screen_mode(80);
     for (unsigned id = 1; id < WM_COUNT; ++id)
         windows[id].hidden = 1; /* Restore the single-shell startup layout. */
@@ -930,7 +942,7 @@ int main(int argc, char **argv)
     send(1, legacy + 1023, 1);
     assert(!pixels[0][offset_x] && pixels[0][offset_x + 11] == 0xffffff);
     SEND(0, "\033\052\011\000");
-    assert(!lookup(0x901) && gp_used == 173568 + 92160);
+    assert(!lookup(0x901) && gp_used == 173568 + 92160 + 21504);
     SEND(0, "\033\072\000\000\014");
     SEND(1, "\033\072\000\000");
     SEND(1, "\033\053\011\001\005\000\010\000\010\000\003\033\015\000");
@@ -1082,6 +1094,7 @@ int main(int argc, char **argv)
         for (unsigned x = 1024; x < 1032; x++)
             assert(pixels[y][x] == 0x5a5a5a5a);
     widescreen_test();
+    console_1680_test();
     uhd_text_test();
     assert(!q9a_driver_dispatch(0, Q9D_STOP, 0, 0) && !gp_live && !gp_used);
     puts("PASS Pi windows: geometry, keyboard routing, palette, controls, overlap, scroll and pitch");

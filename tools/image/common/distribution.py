@@ -39,6 +39,7 @@ def desktop(names, *, after=b''):
         **{'SYS/FONTS/'+font.name: font for font in fonts},
         **{'SYS/CURSORS/'+name: data for name, data in cursor_files().items()},
         **{'SYS/KEYMAPS/'+name: data for name, data in keymap_files().items()},
+        'FILES/console13.fnt': DESKTOP_ASSETS/'console13.fnt',
         'IMAGES/bayou-night.jpg': DESKTOP_ASSETS/'bayou-night.jpg',
         'startup': desktop_startup(names, after=after),
     }

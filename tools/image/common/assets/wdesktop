@@ -1,3 +1,4 @@
+merge /dd/FILES/console13.fnt >/term
 window /w1 4 4 58 31
 wallpaper /dd/IMAGES/bayou-night.jpg
 q9sh /dd/SCRIPTS/wdesksh <>>>/w2 &

@@ -11,7 +11,9 @@ tools = Path(sys.argv[2]).resolve()
 common = tools/'ports/common'
 sys.path.insert(0,str(common))
 from q9_commands import commands, data_size, warnings, programs
-catalog = commands(native=False)
+# Older published catalogs do not accept a target argument.
+catalog = {name: item for name, item in commands(native=True).items()
+           if not item.get('native_only') or 'arm32' in item.get('paramblock_targets', ())}
 apps = {k:v for k,v in programs('graphical','shared').items() if k in expand('pizero', 'zero_graphics')}
 catalog.update({k:dict(source=v) for k,v in apps.items()})
 builder = ProgramBuilder(out, tools)
@@ -21,16 +23,17 @@ for name in sys.argv[3:] or catalog:
 
 if not sys.argv[3:]:
     sys.path.insert(0,str(root/'tools/image/common'))
-    from distribution import desktop, manifest, stage
-    from procedures import startup, module_loads
+    from distribution import desktop, manifest, stage, zero_startup
     from q9build.module_format import check_command
     modules = expand('pizero','modules')
     names = expand('pizero', 'commands', tools=catalog)
+    if os.getenv('Q9_ZERO_SSH') == '1':
+        names += expand('pizero', 'optional_commands')
+        modules += expand('pizero', 'optional_ssh_modules')
     for name in names:
         check_command('ARM32',name,(out/(name+'.mod')).read_bytes(),ARM32_MODULE_SYNC)
     files = desktop(names)
-    files['startup'] = startup(font=False,serial=False,
-                               before=module_loads('MODULES/'+n for n in expand('pizero','deferred')))
+    files['startup'] = zero_startup(names)
     staged = manifest(files.items(),(('CMDS/'+n,out/(n+'.mod')) for n in names),
                       (('MODULES/'+n,out/(n+'.mod')) for n in modules),
                       boot=[('q9boot',out/'q9boot'),('q9zero.img',out/'kernel.img')])

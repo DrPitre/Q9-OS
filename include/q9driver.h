@@ -19,7 +19,7 @@ enum q9a_driver_operation {
     /* Keyboard layout: SET a=struct q9_keymap (0 restores US), b=size;
      * GET a=name buffer, b=Q9_KEYMAP_NAME. */
     Q9D_KEYMAP_SET, Q9D_KEYMAP_GET,
-    Q9D_CANVAS_SIZE
+    Q9D_CANVAS_SIZE, Q9D_BACKDROP, Q9D_WINDOW_BACKDROP
 };
 struct q9a_session {
     const char *program;

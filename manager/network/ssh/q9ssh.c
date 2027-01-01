@@ -341,7 +341,7 @@ static int serve(int resident)
         wolfSSH_stream_exit(ssh,result);
         rc=0;
     }
-    if(resident && client_left) rc=0;
+    if(resident && (client_left || io_error==Q9_ERR_EOF)) rc=0;
     if(rc && !resident) {
         q9_puts(2,"SSH session failed ");
         q9_putu32(2,ssh?-wolfSSH_get_error(ssh):0);

@@ -7,9 +7,10 @@ import shutil
 
 from cursors import cursor_files
 from keymaps import keymap_files
-from procedures import startup, window_package
+from procedures import module_loads, procedure, startup, window_package
 
 ROOT = Path(__file__).resolve().parents[3]
+DESKTOP_ASSETS = Path(__file__).with_name('assets')
 sys.path.insert(0, str(Path(os.getenv('Q9_TOOLS_ROOT', ROOT.parent/'Q9-Tools')).resolve()/'ports/common'))
 from q9_commands import programs
 sys.path.insert(0, str(ROOT/'tools'))
@@ -31,13 +32,26 @@ def commands(catalog, *, extra=()):
 
 def desktop(names, *, after=b''):
     fonts, scripts = window_package(ROOT/'driver/video/winman/fonts', names)
+    scripts['wdesktop'] = procedure(DESKTOP_ASSETS/'wdesktop')
     return {
         **{'SCRIPTS/'+name: data for name, data in scripts.items()},
         **{'SYS/FONTS/'+font.name: font for font in fonts},
         **{'SYS/CURSORS/'+name: data for name, data in cursor_files().items()},
         **{'SYS/KEYMAPS/'+name: data for name, data in keymap_files().items()},
-        'startup': startup(after=after),
+        'IMAGES/bayou-night.jpg': DESKTOP_ASSETS/'bayou-night.jpg',
+        'startup': desktop_startup(names, after=after),
     }
+
+
+def desktop_startup(names, *, after=b'', **options):
+    if 'wallpaper' in names:
+        after = b'wdesktop\r' + after
+    return startup(after=after, **options)
+
+
+def zero_startup(names):
+    return desktop_startup(names, font=False, serial=False,
+                           before=module_loads('MODULES/'+name for name in expand('pizero', 'deferred')))
 
 
 def manifest(*groups, boot, boot_name="q9boot"):

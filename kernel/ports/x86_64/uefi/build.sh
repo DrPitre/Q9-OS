@@ -4,9 +4,13 @@ here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 out=$(CDPATH= cd -- "${1:?Supply an x86-64 disk build directory}" && pwd)
 cc=${Q9_EFI_CC:-clang}
 ld=${Q9_EFI_LD:-lld-link}
+disk_flags=''
+if cmp -s "$out/q9boot" "$out/rootfs/Q9X64/q9boot"; then
+    disk_flags=-DQ9_EFI_SATA_BOOT
+fi
 case "${2:-x64}" in
     x64)
-        cmp -s "$out/q9boot" "$out/rootfs/Q9X64/q9boot" || {
+        test -n "$disk_flags" || {
             echo "Build the native disk profile with Q9_X64_DISK=1 first." >&2; exit 1;
         }
         target=x86_64; machine=x64; name=q9x64; abi_flags='' ;;
@@ -21,7 +25,7 @@ esac
 if [ "$machine" = x86 ]; then set -- /safeseh:no /base:0x10000000; else set --; fi
 target="$target-pc-windows-msvc"
 flags='-std=c11 -Os -ffreestanding -fno-builtin -fno-stack-protector -mno-red-zone -mgeneral-regs-only -Wall -Wextra -Werror'
-"$cc" "--target=$target" $flags $abi_flags -I"$here/../../x86" -I"$here/../../../../tools/image/x86" \
+"$cc" "--target=$target" $flags $abi_flags $disk_flags -I"$here/../../x86" -I"$here/../../../../tools/image/x86" \
     -c "$here/boot.c" -o "$out/$name.obj"
 "$cc" "--target=$target" \
     "-DQ9_DISK_STAGE=\"$out/usb_entry.bin\"" "-DQ9_BOOTFILE=\"$out/q9boot\"" \

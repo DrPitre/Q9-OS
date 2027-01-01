@@ -252,7 +252,7 @@ efi_status efi_main(void *handle, struct efi_system *system)
         return status;
     }
     uint64_t disk_buffer = 0;
-#ifndef __i386__
+#ifdef Q9_EFI_SATA_BOOT
     disk_buffer = UINT32_MAX - PAGE_SIZE;
     status = boot->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
                                   DISK_PAGES, &disk_buffer);

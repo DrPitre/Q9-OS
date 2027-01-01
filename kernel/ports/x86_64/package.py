@@ -25,8 +25,8 @@ resident = []
 ssh_enabled = os.environ.get("Q9_X64_SSH") == "1"
 disk_profile = os.environ.get("Q9_X64_DISK") == "1"
 macpro = os.environ.get("Q9_X64_MACPRO11") == "1"
-if macpro and (disk_profile or ssh_enabled):
-    sys.exit("The Mac Pro first-boot profile must be built without disk or SSH options.")
+if macpro and ssh_enabled and not disk_profile:
+    sys.exit("The Mac Pro SSH profile requires a native disk build.")
 ia32_bootstrap = out / "ia32_bootstrap.bin"
 ia32_bootstrap.unlink(missing_ok=True)
 target = "x86-64-disk" if disk_profile else "x86-64"

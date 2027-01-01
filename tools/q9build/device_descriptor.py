@@ -6,12 +6,13 @@ import struct
 from .module_format import MODULE_SYNC, FORMAT_REVISION, seal
 
 BLOCK_MANAGER_VOLUME = 0xffffffff  # Q9_BLOCK_MANAGER_VOLUME, already sliced by driver
+BLOCK_MANAGER_REMOVABLE = 0xfffffffd
 
 def build_block_descriptor(config, module_sync=MODULE_SYNC):
     if set(config)!={'name','manager','driver','partition','mode'}: raise ValueError('invalid block descriptor keys')
     for key in ('name','manager','driver'):
         if not isinstance(config[key],str) or not re.fullmatch('[a-z][a-z0-9]{0,30}',config[key]): raise ValueError('invalid '+key)
-    if type(config['partition']) is not int or config['partition'] not in (1,2,3,4,BLOCK_MANAGER_VOLUME): raise ValueError('invalid partition')
+    if type(config['partition']) is not int or config['partition'] not in (1,2,3,4,BLOCK_MANAGER_VOLUME,BLOCK_MANAGER_REMOVABLE): raise ValueError('invalid partition')
     if type(config['mode']) is not int or not 1<=config['mode']<=3: raise ValueError('invalid mode')
     return _local_descriptor(config, module_sync, 1)
 

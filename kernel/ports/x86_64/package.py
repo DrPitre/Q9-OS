@@ -12,7 +12,7 @@ sys.path.insert(0, str(repo / "tools"))
 from q9build.module_format import X86_64_MODULE_SYNC, fixed_kernel, native_system_module
 from q9build.elf import pack_program
 from q9build.device_descriptor import build_descriptor, window_selector, BOOT_WINDOW_UNITS
-from q9build.device_descriptor import build_block_descriptor, BLOCK_MANAGER_VOLUME, build_local_descriptor
+from q9build.device_descriptor import build_block_descriptor, BLOCK_MANAGER_VOLUME, BLOCK_MANAGER_REMOVABLE, build_local_descriptor
 from q9build.init_module import build_init
 
 from q9build.bom import NETWORK_COMMANDS, check_boot, expand
@@ -168,8 +168,11 @@ add(volume, build_block_descriptor(dict(name=volume, driver="rbahci", manager="f
 build("winman", 0xe01, dispatch, [drivers/"video/winman/winman.c"])
 build("pcvideo", 0xe01, dispatch, [drivers/"scf/pc_x86/video.c"])
 build("usbpc", 0xe01, dispatch, [drivers/file for file in
-      ("usb/pc_x86/usbpc.c", "usb/pc_x86/uhci.c", "usb/xhci/xhci.c", "usb/host/bus.c", "input/hid.c",
+      ("usb/pc_x86/usbpc.c", "usb/pc_x86/uhci.c", "usb/xhci/xhci.c", "usb/host/bus.c", "usb/class/msc.c", "input/hid.c",
        "bluetooth/usb_hci.c", "bluetooth/usb_host.c", "bluetooth/usb_register.c")])
+if disk_profile:
+    add("u0", build_block_descriptor(dict(name="u0", driver="usbpc", manager="fatfm",
+                 partition=BLOCK_MANAGER_REMOVABLE, mode=1), sync))
 build("scpc", 0xe01, "q9a_picns_start", [drivers/"scf/scpicns/scpicns.c"])
 term.update(port=1, driver="scpc", baud=0, clock=0, irq=0,
             bindings=dict(output=dict(module="pcvideo"), mirror=dict(module="pcvideo"),

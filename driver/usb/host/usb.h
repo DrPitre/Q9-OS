@@ -53,7 +53,13 @@ struct q9_usb_mouse {
  uint8_t interface,endpoint,report[8],length,pending;
  struct q9_hid_mouse input;
 };
+struct q9_usb_msc {
+ uint32_t generation,tag;
+ uint64_t sectors;
+ uint8_t input,output,failed;
+};
 struct q9_usb_device {
+ struct q9_usb_msc storage;
  struct q9_usb_mouse mouse;
  unsigned int active,handle,parent,port,speed,hub_ports;
  uint16_t vendor,product;
@@ -65,13 +71,14 @@ struct q9_usb_bus {
  struct q9_usb_class client;
  struct q9_usb_device devices[Q9_USB_DEVICES];
  struct q9_hid_input input;
- uint32_t next_scan;
- unsigned int polling, errors;
+ uint32_t next_scan, media_generation;
+ unsigned int polling, errors, allow_storage;
 };
 int q9_usb_init(struct q9_usb_bus *,const struct q9_usb_controller *);
 int q9_usb_register_class(struct q9_usb_bus *, const struct q9_usb_class *);
 void q9_usb_poll(struct q9_usb_bus *);
 void q9_usb_shutdown(struct q9_usb_bus *);
+int64_t q9_usb_storage(struct q9_usb_bus *,uint64_t,uintptr_t,uintptr_t);
 
 static inline void q9_usb_mouse_attach(struct q9_usb_bus *bus, struct q9_usb_mouse *mouse)
 {

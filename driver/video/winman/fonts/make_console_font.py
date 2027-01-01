@@ -4,6 +4,7 @@ Usage: python3 make_console_font.py path/to/font.ttf
        python3 make_console_font.py --refresh-extended
        python3 make_console_font.py --add-1080p path/to/font.ttf
        python3 make_console_font.py --add-4k path/to/font.ttf
+       python3 make_console_font.py --add-1680p path/to/font.ttf
 Set NITROS9_ROOT to the NitrOS-9 checkout for the extended WildBits glyphs.
 Sources under https://raw.githubusercontent.com/
   adobe-fonts/source-code-pro/release/TTF/SourceCodePro-Medium.ttf
@@ -146,12 +147,50 @@ def add_4k(name, group):
     path.write_bytes(old + out)
 
 
-if sys.argv[1] == '--add-4k':
+def add_1680p(name, group):
+    """Render the 128-column grid at 1680×1050 and preserve the existing slots."""
+    path = Path(__file__).with_name(name + '.fnt')
+    old = path.read_bytes()
+    pos = 0
+    previous = None
+    while pos < len(old):
+        header_size = 13 if old[pos + 1] == 0x6e else 11
+        slot = old[pos + 3]
+        length = int.from_bytes(old[pos + 9:pos + header_size], 'big')
+        end = pos + header_size + length
+        if slot == 4:
+            previous = old[pos + header_size:end]
+        pos = end
+    if previous is None or len(previous) != 4 * 22 * 256:
+        raise ValueError(f'Missing full glyph set in slot 4 of {path}')
+    width, height, stride = 13, 21, 4
+    out = bytearray(load_header(group, 7, width, height, 256 * stride * height))
+    for code in range(256):
+        if 32 <= code <= 126:
+            rows = ascii_glyph(code, width, height)
+        else:
+            def old_rows():
+                for y in range(height):
+                    offset = (code * 22 + y * 22 // height) * 4
+                    bits = int.from_bytes(previous[offset:offset + 4], 'little')
+                    yield sum(((bits >> (2 * (x * 15 // width))) & 3) << (2 * x)
+                              for x in range(width))
+            rows = old_rows()
+        for bits in rows:
+            out += bits.to_bytes(stride, 'little')
+    assets = Path(__file__).resolve().parents[4] / "tools/image/common/assets"
+    (assets / "console13.fnt").write_bytes(out)
+
+
+if sys.argv[1] in ('--add-4k', '--add-1680p'):
     path = Path(sys.argv[-1])
     name, group, cell, baseline = faces[sha256(path.read_bytes()).hexdigest()]
     font = ImageFont.truetype(str(path), 120)
     advance = round(font.getlength('M'))
-    add_4k(name, group)
+    if sys.argv[1] == '--add-1680p':
+        add_1680p(name, group)
+    else:
+        add_4k(name, group)
     sys.exit(0)
 
 banner = banner_font()

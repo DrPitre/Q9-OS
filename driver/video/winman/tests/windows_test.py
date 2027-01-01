@@ -16,4 +16,8 @@ with tempfile.TemporaryDirectory() as tmp:
     names=sorted(p.name for p in scripts.glob('w*'))
     names.remove('wreset')
     fonts = staged.parent/'SYS/FONTS' if len(sys.argv)>1 else drivers/'video/winman/fonts'
-    subprocess.run([exe,*(fonts/(name+'.fnt') for name in ('console','jet','plex','vt323')),*(staged/n for n in names+['wreset'])],check=True)
+    console = exe.parent / 'console.fnt'
+    console.write_bytes((fonts/'console.fnt').read_bytes() +
+                        (repo/'tools/image/common/assets/console13.fnt').read_bytes())
+    subprocess.run([exe, console, *(fonts/(name+'.fnt') for name in ('jet','plex','vt323')),
+                    *(staged/n for n in names+['wreset'])],check=True)

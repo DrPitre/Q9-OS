@@ -15,8 +15,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          repository: DrPitre/Q9-Tools
-          ref: 329aad23cb8ddfe410209e1572dde33233f3ddf1
+          repository: Q9-Forge/Q9-Tools
+          ref: 086e51423ba5b79d4aa19d9aaa62ee6a9bd24761
           path: build/ci-deps/Q9-Tools
           persist-credentials: false
       - name: Install verification tools
@@ -27,5 +27,4 @@ jobs:
         run: |
           export Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools"
           export Q9_ARM32_OUT="$RUNNER_TEMP/pi-zero"
-          sh kernel/ports/arm32/build.sh
           python3 kernel/ports/arm32/test.py

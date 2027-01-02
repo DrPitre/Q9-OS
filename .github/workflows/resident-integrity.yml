@@ -45,6 +45,14 @@ jobs:
           ref: 5f077f65ebab6a4b37830051bd259b6fca4f4199
           path: build/ci-deps/Q9-Tools
           persist-credentials: false
+      - name: Check out the release x86 utility fixture
+        if: matrix.port == 'x86'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Q9-Forge/Q9-Tools
+          ref: 8b36318c18b356a8cf839636b6fb0cd70fd4852b
+          path: build/ci-deps/Q9-Tools-x86
+          persist-credentials: false
       - name: Install host tools
         env:
           PORT_PACKAGES: ${{ matrix.packages }}
@@ -64,7 +72,7 @@ jobs:
         if: matrix.port == 'rv64'
         run: |
           for key in release-key-swift-6.x automatic-signing-key-4; do
-            curl --fail --silent --show-error --location "https://www.swift.org/keys/$key.asc" | gpg --batch --import
+            curl --fail --silent --show-error --location --compressed "https://www.swift.org/keys/$key.asc" | gpg --batch --import
           done
       - name: Install Swift
         if: matrix.port == 'rv64'
@@ -87,6 +95,9 @@ jobs:
           Q9_CRC_PORT: ${{ matrix.port }}
         run: |
           mkdir -p build/ci-logs
+          if [[ "$Q9_CRC_PORT" == x86 ]]; then
+            export Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools-x86"
+          fi
           if [[ "$Q9_CRC_PORT" == rv64 ]]; then
             export C_INCLUDE_PATH=/usr/include/newlib
           fi
@@ -131,7 +142,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Q9-Forge/Q9-Tools
-          ref: 5f077f65ebab6a4b37830051bd259b6fca4f4199
+          ref: ${{ matrix.port == 'x86' && '8b36318c18b356a8cf839636b6fb0cd70fd4852b' || '5f077f65ebab6a4b37830051bd259b6fca4f4199' }}
           path: build/ci-deps/Q9-Tools
           persist-credentials: false
       - name: Install QEMU and build tools

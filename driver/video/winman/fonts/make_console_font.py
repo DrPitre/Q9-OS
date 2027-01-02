@@ -3,6 +3,7 @@
 Usage: python3 make_console_font.py path/to/font.ttf
        python3 make_console_font.py --unicode path/to/font.ttf
        python3 make_console_font.py --refresh-extended
+       python3 make_console_font.py --add-1680p path/to/font.ttf
 --unicode keeps the 256 slots of the checked-in file and renders the
 characters of unicode.h after them. --refresh-extended renews the WildBits slots.
 Set NITROS9_ROOT to the NitrOS-9 checkout for the extended WildBits glyphs.
@@ -174,6 +175,38 @@ def build(name, group, mode):
             body += keep(index) if mode == '--refresh-extended' else pack(extended_glyph(code, width, height))
         out += load_header(group, slot + 1, width, height, len(body)) + body
     path.write_bytes(out)
+
+
+def add_1680p(name, group):
+    """Generate the separate native 13×21 console stream for 1680×1050."""
+    if name != UHD_FAMILY:
+        raise ValueError("The 1680×1050 stream requires the default console face")
+    source = read_slots(Path(__file__).with_name(name + '.fnt'), group)[3]
+    width, height, stride = 13, 21, 4
+    body = bytearray()
+    for code in range(256):
+        if 32 <= code <= 126:
+            rows = ascii_glyph(code, width, height)
+        else:
+            rows = []
+            for y in range(height):
+                offset = (code * 22 + y * 22 // height) * stride
+                bits = int.from_bytes(source[offset:offset+stride], 'little')
+                rows.append(sum(((bits >> (2 * (x * 15 // width))) & 3) << (2 * x)
+                                for x in range(width)))
+        for row in rows:
+            body += row.to_bytes(stride, 'little')
+    asset = Path(__file__).resolve().parents[4] / 'tools/image/common/assets/console13.fnt'
+    asset.write_bytes(load_header(group, 7, width, height, len(body)) + body)
+
+
+if sys.argv[1:2] == ['--add-1680p']:
+    path = Path(sys.argv[-1])
+    name, group, cell, baseline = faces[sha256(path.read_bytes()).hexdigest()]
+    font = ImageFont.truetype(str(path), 120)
+    advance = round(font.getlength('M'))
+    add_1680p(name, group)
+    sys.exit(0)
 
 
 banner = banner_font()

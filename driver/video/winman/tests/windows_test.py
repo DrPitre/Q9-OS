@@ -17,4 +17,8 @@ with tempfile.TemporaryDirectory() as tmp:
     names.remove('wreset')
     for switch in ('wansi','wnoansi'): names.remove(switch) # act on the caller's window, see ansi_test.h
     fonts = staged.parent/'SYS/FONTS' if len(sys.argv)>1 else drivers/'video/winman/fonts'
-    subprocess.run([exe,*(fonts/(name+'.fnt') for name in ('console','jet','plex','vt323')),*(staged/n for n in names+['wreset'])],check=True)
+    console = exe.parent / 'console.fnt'
+    console.write_bytes((fonts/'console.fnt').read_bytes() +
+                        (repo/'tools/image/common/assets/console13.fnt').read_bytes())
+    subprocess.run([exe, console, *(fonts/(name+'.fnt') for name in ('jet','plex','vt323')),
+                    *(staged/n for n in names+['wreset'])],check=True)

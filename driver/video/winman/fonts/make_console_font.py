@@ -184,7 +184,7 @@ def add_1680p(name, group):
     source = read_slots(Path(__file__).with_name(name + '.fnt'), group)[3]
     width, height, stride = 13, 21, 4
     body = bytearray()
-    for code in range(256):
+    for code in range(len(source) // (22 * stride)):
         if 32 <= code <= 126:
             rows = ascii_glyph(code, width, height)
         else:

@@ -137,7 +137,7 @@ static void check_focus(unsigned id, unsigned expected_raster)
 #include "graphics_test.h"
 /* Two bits per pixel in cells of 8x16, 12x32, 24x32, 15x22 and 24x45, and 30x45 for 4K. */
 enum { FONT_BYTES = WM_GLYPHS * (32 + 96 + 192 + 88 + 270), UHD_BYTES = WM_GLYPHS * 360,
-       CONSOLE_13_BYTES = WM_SLOTS * 4 * 21 };
+       CONSOLE_13_BYTES = WM_GLYPHS * 4 * 21 };
 static void check_native_font(unsigned columns, unsigned width, unsigned height)
 {
     assert(grid(columns) > 0 && cell_width == width && cell_height == height);

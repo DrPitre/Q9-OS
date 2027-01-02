@@ -66,12 +66,6 @@ static void report_controllers(void)
     pci_select(saved);
 }
 
-static int callback_in_module(uintptr_t address, const Q9X_ModDirEntry *module)
-{
-    uintptr_t base = (uintptr_t)module->module;
-    return address >= base && address - base < module->info.size;
-}
-
 uint32_t Q9X86_PlatformBindModules(void)
 {
     Q9X_ModDirEntry *kernel = 0;
@@ -94,13 +88,8 @@ uint32_t Q9X86_PlatformBindModules(void)
     typedef uint32_t (*PlatformStart)(Q9X86_PlatformOps *);
     PlatformStart start = (PlatformStart)(uintptr_t)(module->module +
                                                        module->info.exec_offset);
-    if (start(&operations) != 0U || operations.abi != Q9X86_PLATFORM_ABI ||
-        operations.size != sizeof(operations) ||
-        !callback_in_module((uintptr_t)operations.pic_init, module) ||
-        !callback_in_module((uintptr_t)operations.pic_unmask, module) ||
-        !callback_in_module((uintptr_t)operations.pic_eoi, module) ||
-        !callback_in_module((uintptr_t)operations.pit_init, module) ||
-        !callback_in_module((uintptr_t)operations.reset, module))
+    if (start(&operations) ||
+        !q9_param_platform_valid(&operations, (uintptr_t)module->module, module->info.size))
         return Q9_ERR_BMID;
     if (Q9_BOOT_DEBUG) report_controllers();
     return Q9_ERR_OK;

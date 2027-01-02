@@ -1,0 +1,30 @@
+name: Pi Zero shared platform
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Q9-Forge/Q9-Tools
+          ref: 086e51423ba5b79d4aa19d9aaa62ee6a9bd24761
+          path: build/ci-deps/Q9-Tools
+          persist-credentials: false
+      - name: Install verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang lld llvm gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm python3-pil mtools
+      - name: Build and test
+        run: |
+          export Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools"
+          export Q9_ARM32_OUT="$RUNNER_TEMP/pi-zero"
+          python3 kernel/ports/arm32/test.py

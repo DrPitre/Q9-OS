@@ -45,8 +45,8 @@ jobs:
           ref: 5f077f65ebab6a4b37830051bd259b6fca4f4199
           path: build/ci-deps/Q9-Tools
           persist-credentials: false
-      - name: Check out the release parameter-block utility fixture
-        if: matrix.port == 'x86' || matrix.port == 'esp32'
+      - name: Check out the pinned utility fixture for x86, ESP32 and RV64
+        if: matrix.port == 'x86' || matrix.port == 'esp32' || matrix.port == 'rv64'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Q9-Forge/Q9-Tools
@@ -95,7 +95,7 @@ jobs:
           Q9_CRC_PORT: ${{ matrix.port }}
         run: |
           mkdir -p build/ci-logs
-          if [[ "$Q9_CRC_PORT" == x86 || "$Q9_CRC_PORT" == esp32 ]]; then
+          if [[ "$Q9_CRC_PORT" == x86 || "$Q9_CRC_PORT" == esp32 || "$Q9_CRC_PORT" == rv64 ]]; then
             export Q9_TOOLS_ROOT="$GITHUB_WORKSPACE/build/ci-deps/Q9-Tools-x86"
           fi
           if [[ "$Q9_CRC_PORT" == rv64 ]]; then
